@@ -21,6 +21,8 @@ function showCountdown(countdown) {
   function update() {
     const remaining = newYearCountdown();
     label.textContent = remaining.celebrated ? 'С Новым годом!' : 'До Нового года';
+    countdown.toggleAttribute('data-celebrated', remaining.celebrated);
+    countdown.toggleAttribute('data-three-digits', remaining.days >= 100);
     value.hidden = remaining.celebrated;
     value.dateTime = `P${remaining.days}D`;
     days.textContent = remaining.days;
@@ -38,7 +40,7 @@ function showCountdown(countdown) {
 function enableTreeDepth(hero) {
   if (!CSS.supports('mask-composite', 'exclude')) return;
   const photo = hero.querySelector('.hero-scene img');
-  const title = hero.querySelector('[data-hero-title]');
+  const title = hero.querySelector('[data-hero-depth]');
 
   function alignMask() {
     const frame = photo.getBoundingClientRect();

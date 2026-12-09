@@ -1,21 +1,28 @@
+mod account;
+mod avatar;
+mod chat_mail;
 mod draw;
+mod game_links;
+mod mail;
 mod model;
+mod notifications;
 
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use draw::{Id, Pairs};
-use model::{Card, Game, Role, Settings};
+use mail::Mail;
+use model::{Card, ChatNotification, Game, Role, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -26,21 +33,33 @@ use uuid::Uuid;
 type ApiResult<T> = Result<T, ApiError>;
 
 #[derive(Debug)]
-struct ApiError(StatusCode, &'static str);
+struct ApiError(StatusCode, &'static str, Option<u64>);
 
 impl ApiError {
+    fn new(status: StatusCode, message: &'static str) -> Self {
+        Self(status, message, None)
+    }
+
+    fn limited(delay: u64) -> Self {
+        Self(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Повторная отправка пока недоступна.",
+            Some(delay),
+        )
+    }
+
     fn bad(message: &'static str) -> Self {
-        Self(StatusCode::BAD_REQUEST, message)
+        Self::new(StatusCode::BAD_REQUEST, message)
     }
     fn missing() -> Self {
-        Self(
+        Self::new(
             StatusCode::NOT_FOUND,
             "Ссылка недействительна или карточка удалена.",
         )
     }
     fn internal(error: impl std::fmt::Display) -> Self {
         eprintln!("Internal error: {error}");
-        Self(
+        Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Не удалось выполнить запрос. Попробуйте ещё раз.",
         )
@@ -49,7 +68,13 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        let mut response = (self.0, Json(json!({ "error": self.1 }))).into_response();
+        if let Some(delay) = self.2 {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, delay.into());
+        }
+        response
     }
 }
 
@@ -58,6 +83,7 @@ struct App {
     db: Arc<Mutex<Connection>>,
     public: PathBuf,
     mail: Option<Arc<Mail>>,
+    code_key: ring::hmac::Key,
 }
 
 impl App {
@@ -73,62 +99,6 @@ impl App {
         })
         .await
         .map_err(ApiError::internal)?
-    }
-}
-
-struct Mail {
-    link: reqwest::Url,
-    from: String,
-    key: String,
-    client: reqwest::Client,
-}
-
-impl Mail {
-    fn from_env() -> Option<Self> {
-        let link = reqwest::Url::parse(&env::var("PUBLIC_URL").ok()?).ok()?;
-        if link.scheme() != "https"
-            && !link
-                .host_str()
-                .is_some_and(|host| host == "localhost" || host == "127.0.0.1")
-        {
-            return None;
-        }
-        let from = env::var("MAIL_FROM").ok().filter(|v| !v.is_empty())?;
-        let key = env::var("RESEND_API_KEY").ok().filter(|v| !v.is_empty())?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .ok()?;
-        Some(Self {
-            link,
-            from,
-            key,
-            client,
-        })
-    }
-
-    async fn send(&self, email: String, title: String, player: Uuid, drawn: bool) -> ApiResult<()> {
-        let mut link = self.link.clone();
-        link.set_fragment(Some(&format!("/play/{player}")));
-        let action = if drawn {
-            "Результат жеребьёвки"
-        } else {
-            "Приглашение в игру"
-        };
-        let response = self.client.post("https://api.resend.com/emails")
-            .bearer_auth(&self.key)
-            .json(&json!({
-                "from": self.from, "to": [email], "subject": format!("{action} — {}", title.replace(['\n', '\r'], " ")),
-                "text": format!("{action} «{title}».\n\n{link}\n\nСохраните эту ссылку для доступа к игре."),
-            }))
-            .send().await;
-        if response.is_ok_and(|response| response.status().is_success()) {
-            return Ok(());
-        }
-        Err(ApiError(
-            StatusCode::BAD_GATEWAY,
-            "Почтовый сервис не принял письмо. Можно скопировать личную ссылку.",
-        ))
     }
 }
 
@@ -159,16 +129,82 @@ fn save(transaction: &Transaction<'_>, game: &Game) -> ApiResult<()> {
         "INSERT INTO games (id,data) VALUES (?1,?2) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
         params![id, data],
     ).map_err(ApiError::internal)?;
+    game_links::reserve(transaction, game.owner, &game.settings.title)?;
+    let keys: Vec<String> = game.links().map(|(key, _)| key.to_string()).collect();
+    let retained = serde_json::to_string(&keys).map_err(ApiError::internal)?;
     transaction
-        .execute("DELETE FROM links WHERE game_id=?1", [&id])
+        .execute(
+            "DELETE FROM links WHERE game_id = ?1 AND key NOT IN (SELECT value FROM json_each(?2))",
+            params![id, retained],
+        )
         .map_err(ApiError::internal)?;
     let mut statement = transaction
-        .prepare_cached("INSERT INTO links (key,game_id) VALUES (?1,?2)")
+        .prepare_cached(
+            "INSERT INTO links (key, game_id) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+        )
         .map_err(ApiError::internal)?;
-    for (key, _) in game.links() {
+    for key in keys {
         statement
-            .execute(params![key.to_string(), id])
+            .execute(params![key, id])
             .map_err(ApiError::internal)?;
+    }
+    Ok(())
+}
+
+fn initialize_owner_participant(
+    transaction: &Transaction<'_>,
+    game: &mut Game,
+    email: &str,
+) -> ApiResult<()> {
+    let existing = account::membership(transaction, game, email, Some("play"))?;
+    let mut player_key = existing.map(|(key, _)| key);
+    if player_key.is_none() {
+        for player in game.players.values() {
+            if mail::address(&player.card.email).as_deref() == Some(email)
+                && account::linked_email(transaction, player.key)?.is_none()
+            {
+                player_key = Some(player.key);
+                break;
+            }
+        }
+    }
+    let key = if let Some(key) = player_key {
+        key
+    } else {
+        let (name, avatar) = account::profile(transaction, email)?;
+        let (_, key) = game.add(
+            Card {
+                name: if name.is_empty() {
+                    "Организатор".into()
+                } else {
+                    name
+                },
+                avatar,
+                email: email.to_owned(),
+                ..Card::default()
+            },
+            false,
+        )?;
+        key
+    };
+    game.owner_participant_initialized = true;
+    save(transaction, game)?;
+    account::save_link(transaction, email, key, false)
+}
+
+fn backfill_owner_participant(
+    transaction: &Transaction<'_>,
+    game: &mut Game,
+    role: Role,
+    email: &str,
+) -> ApiResult<()> {
+    if role == Role::Owner
+        && !game.quick
+        && !game.owner_participant_initialized
+        && game.pairs.is_empty()
+        && game.players.len() < model::MAX_PLAYERS
+    {
+        initialize_owner_participant(transaction, game, email)?;
     }
     Ok(())
 }
@@ -180,41 +216,195 @@ struct Create {
     quick: bool,
     #[serde(default)]
     players: Vec<Card>,
-    #[serde(default)]
-    rules: Vec<(Id, Id)>,
 }
 
-async fn create(State(app): State<App>, Json(input): Json<Create>) -> ApiResult<impl IntoResponse> {
-    let settings = input.settings.validate()?;
+async fn create(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(mut input): Json<Create>,
+) -> ApiResult<impl IntoResponse> {
     let result = app
         .database(move |db| {
-            let mut game = Game::new(settings, input.quick);
-            for card in input.players {
-                game.add(card, false)?;
-            }
-            if input.quick {
-                game.set_rules(input.rules)?;
-                game.publish(&Pairs::new())?;
-            }
             let transaction = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(ApiError::internal)?;
-            save(&transaction, &game)?;
+            let email = account::signed_in(&transaction, &headers)?;
+            if input.quick {
+                return Err(ApiError::missing());
+            }
+            avatar::save(&transaction, &mut input.settings.avatar)?;
+            let mut game = Game::new(input.settings.validate()?, false);
+            for mut card in input.players {
+                avatar::save(&transaction, &mut card.avatar)?;
+                game.add(card, false)?;
+            }
+            initialize_owner_participant(&transaction, &mut game, &email)?;
+            account::save_link(&transaction, &email, game.owner, false)?;
+            let slug = game_links::slug_for(&transaction, game.owner)?;
             transaction.commit().map_err(ApiError::internal)?;
-            Ok(json!({"token": game.owner, "title": game.settings.title }))
+            Ok(json!({"token": game.owner, "title": game.settings.title, "slug": slug }))
         })
         .await?;
     Ok((StatusCode::CREATED, Json(result)))
 }
 
 async fn view(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    let key = auth(&headers)?;
     let mail = app.mail.is_some();
     app.database(move |db| {
-        let (game, role) = game_from(db, key)?;
-        Ok(Json(game.view(role, mail)))
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        let email = account::signed_in(&tx, &headers)?;
+        let key = auth(&headers)?;
+        let (mut game, role) = game_from(&tx, key)?;
+        account::claim(&tx, &game, role, key, &email)?;
+        backfill_owner_participant(&tx, &mut game, role, &email)?;
+        let mut result = annotate_game_view(&tx, &game, &email, game.view(role, mail))?;
+        result["slug"] = json!(game_links::slug_for(&tx, game.owner)?);
+        if role == Role::Join && account::membership(&tx, &game, &email, Some("play"))?.is_some() {
+            result["already_joined"] = json!(true);
+        }
+        tx.commit().map_err(ApiError::internal)?;
+        Ok(Json(result))
     })
     .await
+}
+
+async fn stats(State(app): State<App>) -> ApiResult<Json<Value>> {
+    app.database(|db| {
+        let received: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM games, json_each(games.data, '$.players') AS player
+                 WHERE json_extract(player.value, '$.received') = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(ApiError::internal)?;
+        Ok(Json(json!({"received_gifts": received})))
+    })
+    .await
+}
+
+fn annotate_game_view(
+    db: &Connection,
+    game: &Game,
+    email: &str,
+    mut view: Value,
+) -> ApiResult<Value> {
+    if let Some(owner) = view.get("owner").and_then(Value::as_bool)
+        && let Some((token, Role::Player(id))) = account::membership(db, game, email, Some("play"))?
+        && account::linked_email(db, token)?.as_deref() == Some(email)
+    {
+        view["can_play"] = json!(true);
+        if owner && !game.quick {
+            view["own_player_id"] = json!(id);
+        }
+    }
+    if view.get("player_id").is_some()
+        && account::membership(db, game, email, Some("manage"))?.is_some()
+    {
+        view["can_manage"] = json!(true);
+    }
+    if view.get("host_chat").and_then(Value::as_bool) == Some(true)
+        && let Some(email) = account::linked_email(db, game.owner)?
+    {
+        let (name, avatar) = account::profile(db, &email)?;
+        view["organizer"] = json!({"name": name, "avatar": avatar});
+    }
+    Ok(view)
+}
+
+fn notify_chat(
+    db: &Connection,
+    game: &Game,
+    role: Role,
+    channel: &str,
+    notice: ChatNotification,
+) -> ApiResult<()> {
+    let player = &game.players[&notice.recipient];
+    let linked = account::linked_email(db, player.key)?;
+    let Some(email) = linked.clone().or_else(|| mail::address(&player.card.email)) else {
+        return Ok(());
+    };
+    if !notifications::allowed(db, &email, notifications::Kind::Message)? {
+        return Ok(());
+    }
+    let slug = game_links::slug_for(db, game.owner)?;
+    let dialog = match channel {
+        "recipient" => "santa",
+        "santa" => "recipient",
+        _ => "host",
+    };
+    let href = format!("/game/{slug}/play#chat/{dialog}");
+    let preview = if linked.is_some() {
+        let (sender, avatar) = match (role, channel) {
+            (Role::Player(_), "recipient") => ("Тайный Санта".into(), "santa".into()),
+            (Role::Player(id), "santa") if player.revealed => {
+                let card = &game.players[&id].card;
+                (card.name.clone(), card.avatar.clone())
+            }
+            (Role::Player(_), "santa") => ("Подопечный".into(), String::new()),
+            _ => {
+                let (name, avatar) = match account::linked_email(db, game.owner)? {
+                    Some(owner) => account::profile(db, &owner)?,
+                    None => Default::default(),
+                };
+                (
+                    if name.is_empty() {
+                        "Организатор".into()
+                    } else {
+                        name
+                    },
+                    avatar,
+                )
+            }
+        };
+        Some(mail::ChatPreview {
+            sender,
+            avatar,
+            text: notice.text,
+        })
+    } else {
+        None
+    };
+    notifications::push(db, &email, "Новое сообщение", &game.settings.title, &href)?;
+    chat_mail::enqueue(
+        db,
+        &email,
+        &mail::Notice::Chat {
+            title: game.settings.title.clone(),
+            href,
+            preview,
+        },
+    )
+}
+
+fn notify_draw(db: &Connection, game: &Game, previously_paired: &BTreeSet<Id>) -> ApiResult<()> {
+    let slug = game_links::slug_for(db, game.owner)?;
+    let href = format!("/game/{slug}/play#letter");
+    let notice = mail::Notice::Draw {
+        title: game.settings.title.clone(),
+        href: href.clone(),
+    };
+    for id in game
+        .pairs
+        .keys()
+        .filter(|id| !previously_paired.contains(id))
+    {
+        if let Some(email) = account::linked_email(db, game.players[id].key)?
+            && notifications::allowed(db, &email, notifications::Kind::Draw)?
+        {
+            notifications::push(
+                db,
+                &email,
+                "Жеребьёвка проведена",
+                &game.settings.title,
+                &href,
+            )?;
+            chat_mail::enqueue(db, &email, &notice)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -237,9 +427,6 @@ enum Action {
     Settings {
         settings: Settings,
     },
-    Exclusions {
-        rules: Vec<(Id, Id)>,
-    },
     DrawPreview {
         pins: BTreeMap<String, Id>,
     },
@@ -250,9 +437,6 @@ enum Action {
     Reset,
     Pairs,
     Reveal,
-    SharedResult {
-        id: Id,
-    },
     Status {
         sent: bool,
         received: bool,
@@ -269,6 +453,8 @@ enum Action {
         channel: String,
         target: Option<Id>,
         text: Option<String>,
+        #[serde(default)]
+        mark_read: bool,
     },
     Mail {
         id: Id,
@@ -301,9 +487,9 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
             let (_, key) = game.add(card, true)?;
             json!({"token": key, "title": game.settings.title})
         }
-        (role, Action::Add { card }) if role.manager() && !game.quick => {
+        (Role::Owner, Action::Add { card }) if !game.quick => {
             game.add(card, false)?;
-            game.view(role, mail)
+            game.view(Role::Owner, mail)
         }
         (Role::Player(id), Action::Visit) => {
             let player = game.players.get_mut(&id).ok_or_else(ApiError::missing)?;
@@ -318,22 +504,34 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
         (role, Action::EditCard { card, id }) if !game.quick => {
             let id = match role {
                 Role::Player(own) => own,
-                r if r.manager() => id.ok_or_else(ApiError::missing)?,
+                Role::Owner => id.ok_or_else(ApiError::missing)?,
                 _ => return Err(ApiError::missing()),
             };
             let card = card.validate(&game.settings)?;
             let name = card.name.clone();
-            game.players
-                .get_mut(&id)
-                .ok_or_else(ApiError::missing)?
-                .card = card;
-            game.event(format!("{name} — анкета обновлена"));
-            game.view(role, mail)
+            let player = game.players.get_mut(&id).ok_or_else(ApiError::missing)?;
+            let card_changed = !player.card.same_contents(&card);
+            let personal = matches!(role, Role::Player(_));
+            changed = player.card != card
+                || (personal && (player.filled != Some(true) || !player.joined));
+            player.card = card;
+            if personal {
+                player.filled = Some(true);
+                player.joined = true;
+            }
+            if changed {
+                game.event(format!("{name} — анкета сохранена"));
+            }
+            let mut view = game.view(role, mail);
+            if personal {
+                view["card_changed"] = json!(card_changed);
+            }
+            view
         }
         (role, Action::Remove { id }) if !game.quick => {
             let id = match role {
                 Role::Player(own) => own,
-                r if r.manager() => id.ok_or_else(ApiError::missing)?,
+                Role::Owner => id.ok_or_else(ApiError::missing)?,
                 _ => return Err(ApiError::missing()),
             };
             game.remove(id)?;
@@ -377,15 +575,13 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
             game.event("Настройки изменены");
             game.view(role, mail)
         }
-        (role, Action::Exclusions { rules }) if role.manager() && !game.quick => {
-            game.set_rules(rules)?;
-            game.view(role, mail)
-        }
-        (role, Action::DrawPreview { pins }) if role.manager() && !game.quick => {
+        (Role::Owner, Action::DrawPreview { pins }) if !game.quick => {
             changed = false;
             json!({"pairs": game.find_draw(&parse_pins(pins)?)?})
         }
-        (role, Action::Draw { pins }) if role.manager() && !game.quick => {
+        (role, Action::Draw { pins })
+            if role.manager() && !game.quick && (role == Role::Owner || pins.is_empty()) =>
+        {
             game.publish(&parse_pins(pins)?)?;
             game.view(role, mail)
         }
@@ -397,7 +593,7 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
             game.reset();
             game.view(role, mail)
         }
-        (role, Action::Pairs) if role.manager() => {
+        (Role::Owner, Action::Pairs) => {
             changed = false;
             json!({"pairs": game.pairs})
         }
@@ -413,15 +609,6 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
                 game.event(format!("{name} — подопечный открыт"));
             }
             game.view(role, mail)
-        }
-        (Role::Results, Action::SharedResult { id }) => {
-            let recipient = game
-                .pairs
-                .get(&id)
-                .and_then(|id| game.players.get(id))
-                .ok_or_else(ApiError::missing)?;
-            changed = false;
-            json!({"name": recipient.card.name})
         }
         (Role::Player(id), Action::Status { sent, received })
             if game.pairs.contains_key(&id) && !game.quick =>
@@ -468,23 +655,12 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
             game.event("Доступ соорганизатора отозван");
             game.view(role, mail)
         }
-        (role, Action::SetEmail { id, email }) if role.manager() && game.quick => {
+        (Role::Owner, Action::SetEmail { id, email }) if game.quick => {
             let player = game.players.get_mut(&id).ok_or_else(ApiError::missing)?;
             let mut card = player.card.clone();
             card.email = email;
             player.card = card.validate(&game.settings)?;
-            game.view(role, mail)
-        }
-        (
-            role,
-            Action::Chat {
-                channel,
-                target,
-                text,
-            },
-        ) => {
-            changed = text.is_some();
-            game.chat(role, &channel, target, text.as_deref())?
+            game.view(Role::Owner, mail)
         }
         _ => return Err(ApiError::missing()),
     };
@@ -494,88 +670,171 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
 async fn action(
     State(app): State<App>,
     headers: HeaderMap,
-    Json(action): Json<Action>,
+    Json(mut action): Json<Action>,
 ) -> ApiResult<Json<Value>> {
-    let key = auth(&headers)?;
     if let Action::Mail { id } = action {
-        return send_mail(&app, key, id).await;
+        return send_mail(&app, headers, id).await;
     }
     let mail = app.mail.is_some();
     app.database(move |db| {
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApiError::internal)?;
+        let email = account::signed_in(&transaction, &headers)?;
+        let key = auth(&headers)?;
         let (mut game, role) = game_from(&transaction, key)?;
-        let (changed, result) = apply(&mut game, role, action, mail)?;
+        account::claim(&transaction, &game, role, key, &email)?;
+        backfill_owner_participant(&transaction, &mut game, role, &email)?;
+        if role == Role::Join
+            && matches!(action, Action::Join { .. })
+            && let Some((existing, _)) =
+                account::membership(&transaction, &game, &email, Some("play"))?
+        {
+            let slug = game_links::slug_for(&transaction, game.owner)?;
+            return Ok(Json(json!({"token": existing, "slug": slug})));
+        }
+        if let Action::Chat {
+            channel,
+            target,
+            text,
+            mark_read,
+        } = &action
+        {
+            let chat = game.chat(role, channel, *target, text.as_deref(), *mark_read)?;
+            if chat.changed {
+                save(&transaction, &game)?;
+            }
+            if let Some(notice) = chat.notification {
+                notify_chat(&transaction, &game, role, channel, notice)?;
+            }
+            transaction.commit().map_err(ApiError::internal)?;
+            return Ok(Json(chat.messages));
+        }
+        match &mut action {
+            Action::Join { card } | Action::Add { card } | Action::EditCard { card, .. } => {
+                avatar::save(&transaction, &mut card.avatar)?;
+                if matches!(role, Role::Join | Role::Player(_)) {
+                    card.email.clone_from(&email);
+                }
+            }
+            Action::Settings { settings } => avatar::save(&transaction, &mut settings.avatar)?,
+            _ => {}
+        }
+        if !game.owner_participant_initialized
+            && let Action::Remove { id } = &action
+            && let Some(owner_email) = account::linked_email(&transaction, game.owner)?
+            && let Some((_, Role::Player(own))) =
+                account::membership(&transaction, &game, &owner_email, Some("play"))?
+            && match role {
+                Role::Owner => *id == Some(own),
+                Role::Player(id) => id == own,
+                _ => false,
+            }
+        {
+            game.owner_participant_initialized = true;
+        }
+        let previously_paired = matches!(action, Action::Draw { .. } | Action::AddLate)
+            .then(|| game.pairs.keys().copied().collect());
+        let (changed, mut result) = apply(&mut game, role, action, mail)?;
         if changed {
             save(&transaction, &game)?;
+            if let Some(previously_paired) = previously_paired {
+                notify_draw(&transaction, &game, &previously_paired)?;
+            }
+            if role == Role::Join {
+                let player =
+                    serde_json::from_value(result["token"].clone()).map_err(ApiError::internal)?;
+                account::save_link(&transaction, &email, player, false)?;
+            }
         }
+        if result.get("settings").is_some() || role == Role::Join {
+            result["slug"] = json!(game_links::slug_for(&transaction, game.owner)?);
+        }
+        let result = annotate_game_view(&transaction, &game, &email, result)?;
         transaction.commit().map_err(ApiError::internal)?;
         Ok(Json(result))
     })
     .await
 }
 
-async fn send_mail(app: &App, key: Uuid, id: Id) -> ApiResult<Json<Value>> {
-    let config = app
-        .mail
-        .as_ref()
-        .ok_or_else(|| ApiError::bad("Отправка писем ещё не настроена."))?;
-    let (email, title, player, drawn) = app
+async fn send_mail(app: &App, headers: HeaderMap, id: Id) -> ApiResult<Json<Value>> {
+    let mail_configured = app.mail.is_some();
+    let (email, title, player, drawn, attempt, slug) = app
         .database(move |db| {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(ApiError::internal)?;
+            let account = account::signed_in(&tx, &headers)?;
+            let key = auth(&headers)?;
             let (game, role) = game_from(&tx, key)?;
-            if !role.manager() {
+            account::claim(&tx, &game, role, key, &account)?;
+            let slug = game_links::slug_for(&tx, game.owner)?;
+            if role != Role::Owner {
                 return Err(ApiError::missing());
             }
+            if !mail_configured {
+                return Err(ApiError::bad("Отправка писем ещё не настроена."));
+            }
             let player = game.players.get(&id).ok_or_else(ApiError::missing)?;
-            if player.card.email.is_empty() {
-                return Err(ApiError::bad("Укажите почту участника."));
+            let drawn = game.pairs.contains_key(&id);
+            if !game.pairs.is_empty() && !drawn {
+                return Err(ApiError::missing());
             }
-            let now = model::now() as i64;
-            tx.execute(
-                "DELETE FROM mail_attempts WHERE at <= ?1",
-                [now.saturating_sub(3600)],
-            )
-            .map_err(ApiError::internal)?;
-            let recent: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM mail_attempts WHERE at > ?1",
-                    [now.saturating_sub(60)],
-                    |row| row.get(0),
-                )
-                .map_err(ApiError::internal)?;
-            let same: i64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM mail_attempts WHERE email = ?1 COLLATE NOCASE",
-                    [&player.card.email],
-                    |row| row.get(0),
-                )
-                .map_err(ApiError::internal)?;
-            if recent >= 30 || same >= 3 {
-                return Err(ApiError(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Слишком много писем. Повторите позже.",
-                ));
+            let email = account::linked_email(&tx, player.key)?
+                .or_else(|| mail::address(&player.card.email))
+                .ok_or_else(|| ApiError::bad("Укажите действующий email участника."))?;
+            let kind = if drawn {
+                notifications::Kind::Draw
+            } else {
+                notifications::Kind::Invitation
+            };
+            if !notifications::allowed(&tx, &email, kind)? {
+                return Err(ApiError::bad("Участник отключил такие уведомления."));
             }
-            tx.execute(
-                "INSERT INTO mail_attempts (email,at) VALUES (?1,?2)",
-                params![player.card.email, now],
-            )
-            .map_err(ApiError::internal)?;
+            let attempt =
+                mail::reserve_send(&tx, &email, model::now() as i64, mail::Purpose::Invitation)?;
             tx.commit().map_err(ApiError::internal)?;
-            Ok((
-                player.card.email.clone(),
-                game.settings.title,
-                player.key,
-                game.pairs.contains_key(&id),
-            ))
+            Ok((email, game.settings.title, player.key, drawn, attempt, slug))
         })
         .await?;
-    config.send(email, title, player, drawn).await?;
-    Ok(Json(json!({"sent": true})))
+    let config = app.mail.as_ref().expect("checked SMTP configuration");
+    if let Err(error) = config.send_game(&email, &title, &slug, player, drawn).await {
+        app.database(move |db| mail::record_failure(db, attempt))
+            .await?;
+        return Err(error);
+    }
+    app.database(move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        match game_from(&tx, player) {
+            Ok((game, Role::Player(id)))
+                if account::linked_email(&tx, player)?.is_none()
+                    && game
+                        .players
+                        .get(&id)
+                        .and_then(|entry| mail::address(&entry.card.email))
+                        .as_deref()
+                        == Some(&email) =>
+            {
+                account::save_link(&tx, &email, player, true)?;
+                if !drawn && notifications::allowed(&tx, &email, notifications::Kind::Invitation)? {
+                    notifications::push(
+                        &tx,
+                        &email,
+                        "Приглашение в игру",
+                        &game.settings.title,
+                        &format!("/game/{slug}/play"),
+                    )?;
+                }
+            }
+            Err(error) if error.0 != StatusCode::NOT_FOUND => return Err(error),
+            _ => {}
+        }
+        tx.commit().map_err(ApiError::internal)?;
+        Ok(Json(json!({"sent": true})))
+    })
+    .await
 }
 
 async fn static_file(app: App, file: String) -> Response {
@@ -595,6 +854,8 @@ async fn static_file(app: App, file: String) -> Response {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
         Some("svg") => "image/svg+xml",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
         Some("woff2") => "font/woff2",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -609,12 +870,33 @@ async fn index(State(app): State<App>) -> Response {
     static_file(app, "index.html".into()).await
 }
 
+async fn health(State(app): State<App>) -> ApiResult<StatusCode> {
+    app.database(|db| {
+        db.query_row(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'games'",
+            [],
+            |_| Ok(()),
+        )
+        .map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn file(State(app): State<App>, Path(file): Path<String>) -> Response {
     static_file(app, file).await
 }
 
 async fn response_headers(request: Request, next: Next) -> Response {
-    let api = request.uri().path().starts_with("/api/");
+    let path = request.uri().path();
+    let api = path.starts_with("/api/");
+    let private = api
+        || path.starts_with("/game/")
+        || path.starts_with("/avatars/")
+        || matches!(
+            path,
+            "/create" | "/games" | "/login" | "/profile" | "/settings" | "/healthz" | "/privacy"
+        );
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     for (name, value) in [
@@ -622,7 +904,7 @@ async fn response_headers(request: Request, next: Next) -> Response {
         ("x-content-type-options", "nosniff"),
         (
             "x-robots-tag",
-            if api {
+            if private {
                 "noindex, nofollow"
             } else {
                 "index, follow"
@@ -641,8 +923,19 @@ async fn response_headers(request: Request, next: Next) -> Response {
     response
 }
 
+const GAME_SCHEMA: &str = "PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS links (key TEXT PRIMARY KEY, game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS links_game ON links(game_id);";
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match dotenvy::dotenv() {
+        Ok(_) => {}
+        Err(dotenvy::Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Не удалось прочитать файл .env.".into()),
+    }
     let database =
         PathBuf::from(env::var("DATABASE_PATH").unwrap_or_else(|_| "data/santasec.sqlite3".into()));
     if let Some(parent) = database
@@ -651,30 +944,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(database)?;
+    let mut db = Connection::open(database)?;
     db.busy_timeout(Duration::from_secs(4))?;
-    db.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA foreign_keys=ON;
-         CREATE TABLE IF NOT EXISTS games (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS links (key TEXT PRIMARY KEY, game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE);
-         CREATE INDEX IF NOT EXISTS links_game ON links(game_id);
-         CREATE TABLE IF NOT EXISTS mail_attempts (email TEXT NOT NULL, at INTEGER NOT NULL);",
-    )?;
+    db.execute_batch(GAME_SCHEMA)?;
+    db.execute_batch(game_links::SCHEMA)?;
+    game_links::backfill(&mut db).map_err(|error| std::io::Error::other(error.1))?;
+    db.execute_batch(account::SCHEMA)?;
+    db.execute_batch(mail::SCHEMA)?;
+    db.execute_batch(avatar::SCHEMA)?;
+    chat_mail::initialize(&mut db)?;
+    db.execute_batch(notifications::SCHEMA)?;
     let app = App {
+        code_key: account::code_key(),
         db: Arc::new(Mutex::new(db)),
-        mail: Mail::from_env().map(Arc::new),
+        mail: Mail::from_env()?.map(Arc::new),
         public: PathBuf::from(env::var("PUBLIC_DIR").unwrap_or_else(|_| "public".into())),
     };
+    tokio::spawn(chat_mail::deliver(app.clone()));
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let router = Router::new()
         .route("/", get(index))
+        .route("/index.html", get(|| async { Redirect::permanent("/") }))
+        .route("/healthz", get(health))
         .route("/create", get(index))
-        .route("/quick", get(index))
+        .route("/quick", get(|| async { Redirect::temporary("/create") }))
+        .route("/game/{slug}", get(index))
+        .route("/game/{slug}/{*game_path}", get(index))
         .route("/games", get(index))
+        .route("/login", get(index))
+        .route("/profile", get(index))
+        .route("/settings", get(index))
+        .route("/avatars/{id}", get(avatar::file))
         .route("/privacy", get(index))
         .route("/api/games", post(create))
         .route("/api/game", get(view))
+        .route("/api/game/resolve/{slug}/{mode}", get(account::resolve))
+        .route("/api/stats", get(stats))
+        .route("/api/account", get(account::status))
+        .route("/api/account/profile", post(account::update_profile))
+        .route("/api/account/notifications", get(notifications::list))
+        .route("/api/account/notifications/read", post(notifications::mark))
+        .route(
+            "/api/account/notifications/settings",
+            get(notifications::settings).post(notifications::update_settings),
+        )
+        .route("/api/account/code", post(account::request_code))
+        .route("/api/account/verify", post(account::verify))
+        .route("/api/account/logout", post(account::logout))
+        .route("/api/account/games", get(account::games))
         .route("/api/action", post(action))
         .route("/{*file}", get(file))
         .layer(DefaultBodyLimit::max(64 * 1024))
@@ -702,5 +1019,343 @@ mod tests {
         };
         assert_eq!(parse_pins(pins).unwrap(), Pairs::from([(1, 3), (2, 1)]));
         assert!(parse_pins(BTreeMap::from([("01".into(), 2)])).is_err());
+    }
+
+    #[tokio::test]
+    async fn private_chat_enforces_roles_and_queues_one_notification_per_write() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for schema in [
+            GAME_SCHEMA,
+            account::SCHEMA,
+            avatar::SCHEMA,
+            chat_mail::SCHEMA,
+            game_links::SCHEMA,
+            notifications::SCHEMA,
+        ] {
+            db.execute_batch(schema).unwrap();
+        }
+        let mut game = Game::new(Settings::default(), false);
+        let (first, giver) = game
+            .add(
+                Card {
+                    name: "Даритель".into(),
+                    email: "giver@example.test".into(),
+                    ..Card::default()
+                },
+                true,
+            )
+            .unwrap();
+        let (second, recipient) = game
+            .add(
+                Card {
+                    name: "Подопечный".into(),
+                    email: "recipient@example.test".into(),
+                    ..Card::default()
+                },
+                true,
+            )
+            .unwrap();
+        let (third, stranger) = game
+            .add(
+                Card {
+                    name: "Участник".into(),
+                    ..Card::default()
+                },
+                true,
+            )
+            .unwrap();
+        let owner = game.owner;
+        let cohost = model::token();
+        game.cohosts.push(cohost);
+        game.publish(&Pairs::from([
+            (first, second),
+            (second, third),
+            (third, first),
+        ]))
+        .unwrap();
+        let tx = db.transaction().unwrap();
+        save(&tx, &game).unwrap();
+        account::save_link(&tx, "recipient@example.test", recipient, false).unwrap();
+        tx.commit().unwrap();
+        let sessions = [
+            (owner, "owner@example.test"),
+            (cohost, "cohost@example.test"),
+            (giver, "giver@example.test"),
+            (recipient, "recipient@example.test"),
+            (stranger, "stranger@example.test"),
+        ]
+        .into_iter()
+        .map(|(key, email)| (key, account::test_session(&db, email)))
+        .collect::<BTreeMap<_, _>>();
+        let app = App {
+            db: Arc::new(Mutex::new(db)),
+            public: PathBuf::new(),
+            mail: None,
+            code_key: account::code_key(),
+        };
+        let call = |key: Uuid, body: Value| {
+            let mut headers = sessions[&key].clone();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {key}").parse().unwrap(),
+            );
+            action(
+                State(app.clone()),
+                headers,
+                Json(serde_json::from_value(body).unwrap()),
+            )
+        };
+        for key in [cohost, giver, recipient] {
+            assert_eq!(
+                call(key, json!({"op":"pairs"})).await.unwrap_err().0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let cohost_view = game.view(Role::CoHost, false);
+        assert!(cohost_view["events"].is_null());
+        assert!(cohost_view["players"][0].get("token").is_none());
+        assert_eq!(
+            call(
+                giver,
+                json!({"op":"chat","channel":"recipient","text":"Рано"})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let _ = call(giver, json!({"op":"reveal"})).await.unwrap();
+        let Json(sent) = call(
+            giver,
+            json!({"op":"chat","channel":"recipient","text":"Подарок в пути"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent[0]["read"], false);
+        let Json(incoming) = call(recipient, json!({"op":"chat","channel":"santa"}))
+            .await
+            .unwrap();
+        assert_eq!(incoming[0]["label"], "Тайный Санта");
+        assert!(incoming[0].get("avatar").is_none());
+        assert!(incoming[0].get("author").is_none());
+        let Json(unrelated) = call(
+            stranger,
+            json!({"op":"chat","channel":"santa","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unrelated, json!([]));
+        let Json(unread) = call(
+            giver,
+            json!({"op":"chat","channel":"recipient","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(unread[0]["read"], false);
+        let _ = call(
+            recipient,
+            json!({"op":"chat","channel":"santa","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        let Json(receipt) = call(giver, json!({"op":"chat","channel":"recipient"}))
+            .await
+            .unwrap();
+        assert_eq!(receipt[0]["read"], true);
+        assert_eq!(
+            call(
+                recipient,
+                json!({"op":"chat","channel":"group","text":"Всем привет"})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(
+                recipient,
+                json!({"op":"chat","channel":"santa","target":third,"text":"В обход пары"})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let _ = call(
+            recipient,
+            json!({"op":"chat","channel":"santa","text":"Спасибо!"}),
+        )
+        .await
+        .unwrap();
+        let _ = call(
+            owner,
+            json!({"op":"chat","channel":"host","target":second,"text":"Напоминание"}),
+        )
+        .await
+        .unwrap();
+        let Json(from_host) = call(
+            recipient,
+            json!({"op":"chat","channel":"host","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(from_host[0]["text"], "Напоминание");
+        let Json(host_receipt) = call(owner, json!({"op":"chat","channel":"host","target":second}))
+            .await
+            .unwrap();
+        assert_eq!(host_receipt[0]["read"], true);
+        assert_eq!(
+            call(
+                recipient,
+                json!({"op":"chat","channel":"host","text":"Ответ"})
+            )
+            .await
+            .unwrap_err()
+            .0,
+            StatusCode::NOT_FOUND
+        );
+        let _ = call(
+            recipient,
+            json!({"op":"status","sent":false,"received":true}),
+        )
+        .await
+        .unwrap();
+        let Json(stored_stats) = stats(State(app.clone())).await.unwrap();
+        assert_eq!(stored_stats["received_gifts"], 1);
+        let pending = app
+            .database(|db| {
+                let mut query = db
+                    .prepare("SELECT email FROM chat_mail ORDER BY id")
+                    .unwrap();
+                Ok(query
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            pending,
+            [
+                "recipient@example.test",
+                "giver@example.test",
+                "recipient@example.test"
+            ]
+        );
+        let outbox = Arc::new(Mutex::new(Vec::new()));
+        let mut delivery_app = app.clone();
+        delivery_app.mail = Some(Arc::new(Mail::test(outbox.clone())));
+        let worker = tokio::spawn(chat_mail::deliver(delivery_app));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if !outbox.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        worker.abort();
+        let messages = outbox.lock().unwrap();
+        assert_eq!(messages[0].0, "recipient@example.test");
+        assert!(messages[0].1.contains("Новое сообщение"));
+        assert!(messages[0].2.contains("/play#chat/santa"));
+        assert!(messages[0].2.contains("Тайный Санта\nПодарок в пути"));
+        assert!(messages[0].2.contains("/settings"));
+        assert!(!messages[0].2.contains("Даритель") && !messages[0].2.contains(&giver.to_string()));
+    }
+
+    #[test]
+    fn players_see_card_completion_and_only_opened_recipient_details() {
+        let settings = Settings {
+            address: true,
+            ..Settings::default()
+        };
+        let mut game = Game::new(settings, false);
+        let (first, _) = game
+            .add(
+                Card {
+                    name: "Катя".into(),
+                    ..Card::default()
+                },
+                false,
+            )
+            .unwrap();
+        let (second, _) = game
+            .add(
+                Card {
+                    name: "Антон".into(),
+                    wishes: "Книга".into(),
+                    address: "Личный адрес".into(),
+                    email: "anton@example.test".into(),
+                    avatar: "fox".into(),
+                    ..Card::default()
+                },
+                true,
+            )
+            .unwrap();
+        let role = Role::Player(first);
+        let (_, before) = apply(&mut game, role, Action::Visit, false).unwrap();
+        assert_eq!(before["filled"], false);
+        assert_eq!(
+            before["players"][1],
+            json!({
+                "id": second, "name": "Антон", "avatar": "fox", "filled": true,
+            })
+        );
+        assert_eq!(before["draw_published"], false);
+        assert!(before["recipient"].is_null());
+
+        let invalid = Card {
+            name: "Катя".into(),
+            avatar: "unknown".into(),
+            ..Card::default()
+        };
+        assert!(
+            apply(
+                &mut game,
+                role,
+                Action::EditCard {
+                    card: invalid,
+                    id: None
+                },
+                false
+            )
+            .is_err()
+        );
+        let card = Card {
+            name: "Катя".into(),
+            avatar: "owl".into(),
+            ..Card::default()
+        };
+        let (_, saved) =
+            apply(&mut game, role, Action::EditCard { card, id: None }, false).unwrap();
+        assert_eq!(saved["filled"], true);
+        assert_eq!(saved["players"][0]["avatar"], "owl");
+        assert_eq!(game.view(Role::Owner, false)["players"][0]["filled"], true);
+
+        game.publish(&Pairs::new()).unwrap();
+        let drawn = game.view(role, false);
+        assert_eq!(drawn["draw_published"], true);
+        assert!(drawn["recipient"].is_null());
+        let (_, opened) = apply(&mut game, role, Action::Reveal, false).unwrap();
+        assert_eq!(
+            opened["recipient"],
+            json!({
+                "name": "Антон", "avatar": "fox", "wishes": "Книга", "address": "Личный адрес", "answers": [],
+            })
+        );
+
+        let mut legacy = serde_json::to_value(&game).unwrap();
+        for player in legacy["players"].as_object_mut().unwrap().values_mut() {
+            player.as_object_mut().unwrap().remove("filled");
+        }
+        let legacy: Game = serde_json::from_value(legacy).unwrap();
+        let roster = legacy.view(role, false);
+        assert_eq!(roster["players"][0]["filled"], false);
+        assert_eq!(roster["players"][1]["filled"], true);
     }
 }

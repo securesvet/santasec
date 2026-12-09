@@ -36,16 +36,34 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
     pub title: String,
+    pub avatar: String,
     pub budget: String,
     pub date: String,
     pub rules: String,
     pub address: bool,
     pub circle: bool,
     pub questions: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let local =
+            time::OffsetDateTime::now_utc().to_offset(time::UtcOffset::from_hms(5, 0, 0).unwrap());
+        Self {
+            title: String::new(),
+            avatar: String::new(),
+            budget: String::new(),
+            date: format!("{}-01-01", local.year() + 1),
+            rules: String::new(),
+            address: false,
+            circle: true,
+            questions: Vec::new(),
+        }
+    }
 }
 
 pub fn clean(value: &str, max: usize) -> String {
@@ -58,6 +76,7 @@ impl Settings {
         if self.title.is_empty() {
             return Err(ApiError::bad("Введите название игры."));
         }
+        crate::avatar::validate(&self.avatar)?;
         self.budget = clean(&self.budget, 70);
         self.date = clean(&self.date, 10);
         if !self.date.is_empty()
@@ -84,7 +103,7 @@ impl Settings {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Card {
     pub name: String,
@@ -92,9 +111,27 @@ pub struct Card {
     pub address: String,
     pub answers: Vec<String>,
     pub email: String,
+    pub avatar: String,
 }
 
 impl Card {
+    pub fn same_contents(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.wishes == other.wishes
+            && self.address == other.address
+            && self.avatar == other.avatar
+            && self
+                .answers
+                .iter()
+                .rev()
+                .skip_while(|answer| answer.is_empty())
+                .eq(other
+                    .answers
+                    .iter()
+                    .rev()
+                    .skip_while(|answer| answer.is_empty()))
+    }
+
     pub fn validate(mut self, settings: &Settings) -> Result<Self, ApiError> {
         self.name = clean(&self.name, 70);
         if self.name.is_empty() {
@@ -116,6 +153,7 @@ impl Card {
         if !self.email.is_empty() && !valid_email(&self.email) {
             return Err(ApiError::bad("Проверьте адрес электронной почты."));
         }
+        crate::avatar::validate(&self.avatar)?;
         Ok(self)
     }
 }
@@ -139,27 +177,53 @@ pub struct Player {
     pub key: Uuid,
     pub card: Card,
     pub joined: bool,
+    #[serde(default)]
+    pub filled: Option<bool>,
     pub revealed: bool,
     pub sent: bool,
     pub received: bool,
 }
 
 impl Player {
-    fn safe_card(&self, address: bool) -> Value {
+    fn filled(&self) -> bool {
+        self.filled.unwrap_or_else(|| {
+            !self.card.wishes.is_empty()
+                || !self.card.address.is_empty()
+                || self.card.answers.iter().any(|answer| !answer.is_empty())
+        })
+    }
+
+    fn roster_entry(&self) -> Value {
         json!({
+            "id": self.id, "name": self.card.name, "avatar": self.card.avatar,
+            "filled": self.filled(),
+        })
+    }
+
+    fn safe_card(&self, address: bool) -> Value {
+        let mut card = json!({
             "name": self.card.name,
             "wishes": self.card.wishes,
             "address": if address { &self.card.address } else { "" },
             "answers": self.card.answers,
-        })
+        });
+        if !self.card.avatar.is_empty() {
+            card["avatar"] = json!(self.card.avatar);
+        }
+        card
     }
 
-    fn manager_view(&self, address: bool) -> Value {
-        json!({
-            "id": self.id, "token": self.key, "joined": self.joined, "revealed": self.revealed,
-            "sent": self.sent, "received": self.received, "card": self.safe_card(address),
-            "email": self.card.email,
-        })
+    fn manager_view(&self, address: bool, assigned: bool, owner: bool) -> Value {
+        let mut view = json!({
+            "id": self.id, "joined": self.joined, "revealed": self.revealed,
+            "sent": self.sent, "received": self.received, "card": self.safe_card(address), "assigned": assigned,
+            "filled": self.filled(),
+        });
+        if owner {
+            view["email"] = json!(self.card.email);
+            view["token"] = json!(self.key);
+        }
+        view
     }
 }
 
@@ -176,11 +240,26 @@ struct Message {
     label: String,
     text: String,
     at: u64,
+    #[serde(default)]
+    read: bool,
+}
+
+pub struct ChatOutcome {
+    pub messages: Value,
+    pub notification: Option<ChatNotification>,
+    pub changed: bool,
+}
+
+pub struct ChatNotification {
+    pub recipient: Id,
+    pub text: String,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Game {
     pub owner: Uuid,
+    #[serde(default)]
+    pub owner_participant_initialized: bool,
     pub lobby: Uuid,
     pub results: Uuid,
     pub cohosts: Vec<Uuid>,
@@ -198,6 +277,7 @@ impl Game {
     pub fn new(settings: Settings, quick: bool) -> Self {
         let mut game = Self {
             owner: token(),
+            owner_participant_initialized: false,
             lobby: token(),
             results: token(),
             cohosts: Vec::new(),
@@ -248,6 +328,7 @@ impl Game {
                 key,
                 card,
                 joined,
+                filled: Some(joined || self.quick),
                 revealed: false,
                 sent: false,
                 received: false,
@@ -283,7 +364,7 @@ impl Game {
             return Err(ApiError::bad("Добавьте хотя бы двух участников."));
         }
         draw::distribute(&ids, &self.rules, self.settings.circle, pins).ok_or_else(|| {
-            ApiError::bad("Не удалось распределить участников. Проверьте исключения, ручные назначения и настройку круга.")
+            ApiError::bad("Не удалось распределить участников. Проверьте ручные назначения и настройку круга.")
         })
     }
 
@@ -402,80 +483,63 @@ impl Game {
         Ok(())
     }
 
-    pub fn set_rules(&mut self, rules: Vec<(Id, Id)>) -> Result<(), ApiError> {
-        if rules.iter().any(|&(a, b)| {
-            a == b || !self.players.contains_key(&a) || !self.players.contains_key(&b)
-        }) {
-            return Err(ApiError::bad("Выберите двух разных участников."));
-        }
-        if rules.iter().any(|&(a, b)| self.pairs.get(&a) == Some(&b)) {
-            return Err(ApiError::bad(
-                "Исключение совпадает с опубликованной парой. Сначала сбросьте жеребьёвку.",
-            ));
-        }
-        self.rules = rules;
-        self.event("Исключения изменены");
-        Ok(())
-    }
-
-    fn channel(
-        &self,
-        role: Role,
-        name: &str,
-        target: Option<Id>,
-    ) -> Result<(String, String, String), ApiError> {
-        let person = match role {
-            Role::Player(id) => self.players.get(&id),
-            _ => None,
-        };
-        let details = match (role, name, person) {
-            (_, "group", Some(p)) => ("group".into(), p.id.to_string(), p.card.name.clone()),
-            (_, "host", Some(p)) => (
-                format!("host:{}", p.id),
-                p.id.to_string(),
-                p.card.name.clone(),
-            ),
-            (_, "recipient", Some(p)) if self.pairs.contains_key(&p.id) => (
-                format!("pair:{}", p.id),
-                p.id.to_string(),
-                "Тайный Санта".into(),
-            ),
-            (_, "santa", Some(p)) => {
-                let giver = self
-                    .pairs
-                    .iter()
-                    .find_map(|(&from, &to)| (to == p.id).then_some(from))
-                    .ok_or_else(ApiError::missing)?;
-                (
-                    format!("pair:{giver}"),
-                    p.id.to_string(),
-                    "Подопечный".into(),
-                )
-            }
-            (r, "group", _) if r.manager() => ("group".into(), "host".into(), "Организатор".into()),
-            (r, "host", _) if r.manager() => {
-                let id = target
-                    .filter(|id| self.players.contains_key(id))
-                    .ok_or_else(ApiError::missing)?;
-                (format!("host:{id}"), "host".into(), "Организатор".into())
-            }
-            _ => return Err(ApiError::missing()),
-        };
-        Ok(details)
-    }
-
     pub fn chat(
         &mut self,
         role: Role,
         name: &str,
         target: Option<Id>,
         text: Option<&str>,
-    ) -> Result<Value, ApiError> {
-        if self.quick {
+        mark_read: bool,
+    ) -> Result<ChatOutcome, ApiError> {
+        if self.quick || self.pairs.is_empty() || (name != "host" && target.is_some()) {
             return Err(ApiError::missing());
         }
-        let (channel, author, label) = self.channel(role, name, target)?;
+        let mut read_only = false;
+        let (channel, author, label, destination) = match (role, name) {
+            (Role::Player(id), "recipient") => {
+                let recipient = self
+                    .pairs
+                    .get(&id)
+                    .filter(|_| self.players[&id].revealed)
+                    .ok_or_else(ApiError::missing)?;
+                (
+                    format!("pair:{id}"),
+                    id.to_string(),
+                    "Тайный Санта",
+                    Some(*recipient),
+                )
+            }
+            (Role::Player(id), "santa") => {
+                let giver = self
+                    .pairs
+                    .iter()
+                    .find_map(|(&from, &to)| (to == id).then_some(from))
+                    .ok_or_else(ApiError::missing)?;
+                (
+                    format!("pair:{giver}"),
+                    id.to_string(),
+                    "Подопечный",
+                    Some(giver),
+                )
+            }
+            (Role::Player(id), "host") if target.is_none() && self.has_host_message(id) => {
+                read_only = true;
+                (format!("host:{id}"), id.to_string(), "Подопечный", None)
+            }
+            (role, "host") if role.manager() => {
+                let id = target
+                    .filter(|id| self.players.contains_key(id))
+                    .ok_or_else(ApiError::missing)?;
+                (format!("host:{id}"), "host".into(), "Организатор", Some(id))
+            }
+            _ => return Err(ApiError::missing()),
+        };
+        let mut notification = None;
+        let mut changed = false;
         if let Some(text) = text {
+            if read_only {
+                return Err(ApiError::missing());
+            }
             let text = clean(text, 3000);
             if text.is_empty() {
                 return Err(ApiError::bad("Введите сообщение."));
@@ -483,18 +547,43 @@ impl Game {
             if self.messages.len() >= 3000 {
                 self.messages.remove(0);
             }
+            notification = destination.map(|recipient| ChatNotification {
+                recipient,
+                text: text.clone(),
+            });
             self.messages.push(Message {
                 channel: channel.clone(),
                 author: author.clone(),
-                label,
+                label: label.into(),
                 text,
                 at: now(),
+                read: false,
             });
+            changed = true;
         }
-        let result = self.messages.iter().rev().filter(|message| message.channel == channel).take(100)
-            .map(|message| json!({"mine": message.author == author, "label": message.label, "text": message.text, "at": message.at}))
-            .collect::<Vec<_>>();
-        Ok(json!(result.into_iter().rev().collect::<Vec<_>>()))
+        let messages: Vec<_> = self.messages.iter_mut().rev()
+            .filter(|message| message.channel == channel).take(100)
+            .map(|message| {
+                let mine = message.author == author;
+                if mark_read && !mine && !message.read {
+                    message.read = true;
+                    changed = true;
+                }
+                json!({"mine": mine, "label": message.label, "text": message.text, "at": message.at, "read": mine && message.read})
+            })
+            .collect();
+        Ok(ChatOutcome {
+            messages: json!(messages.into_iter().rev().collect::<Vec<_>>()),
+            notification,
+            changed,
+        })
+    }
+
+    fn has_host_message(&self, id: Id) -> bool {
+        let channel = format!("host:{id}");
+        self.messages
+            .iter()
+            .any(|message| message.channel == channel && message.author == "host")
     }
 
     pub fn view(&self, role: Role, mail: bool) -> Value {
@@ -503,10 +592,10 @@ impl Game {
         let manager = |owner: bool| {
             json!({
                 "owner": owner, "settings": self.settings, "quick": self.quick, "drawn": drawn, "pending": pending,
-                "lobby": self.lobby, "results": self.results, "rules": self.rules, "mail": mail,
+                "lobby": (!drawn && !self.quick).then_some(self.lobby), "mail": mail && owner,
                 "cohosts": if owner { &self.cohosts[..] } else { &[] },
-                "players": self.players.values().map(|player| player.manager_view(self.settings.address)).collect::<Vec<_>>(),
-                "events": self.events.iter().rev().take(100).collect::<Vec<_>>(),
+                "players": self.players.values().map(|player| player.manager_view(self.settings.address && owner, self.pairs.contains_key(&player.id), owner)).collect::<Vec<_>>(),
+                "events": owner.then(|| self.events.iter().rev().take(100).collect::<Vec<_>>()),
             })
         };
         match role {
@@ -515,10 +604,7 @@ impl Game {
             Role::Join => {
                 json!({"settings": self.settings, "count": self.players.len(), "drawn": drawn})
             }
-            Role::Results => json!({
-                "title": self.settings.title,
-                "players": self.players.values().map(|p| json!({"id": p.id, "name": p.card.name})).collect::<Vec<_>>(),
-            }),
+            Role::Results => json!({"title": self.settings.title}),
             Role::Player(id) => {
                 let p = &self.players[&id];
                 let recipient = self
@@ -526,8 +612,16 @@ impl Game {
                     .get(&id)
                     .filter(|_| p.revealed)
                     .and_then(|id| self.players.get(id));
+                let roster = if self.quick {
+                    Vec::new()
+                } else {
+                    self.players.values().map(Player::roster_entry).collect()
+                };
                 json!({
                     "settings": self.settings, "quick": self.quick, "drawn": self.pairs.contains_key(&id),
+                    "draw_published": drawn, "filled": p.filled(), "player_id": id, "players": roster,
+                    "host_chat": drawn && self.has_host_message(id),
+                    "recipient_id": self.pairs.get(&id).filter(|_| p.revealed),
                     "card": p.safe_card(self.settings.address), "email": p.card.email,
                     "sent": p.sent, "received": p.received, "joined": p.joined, "recipient":
                         recipient.map(|p| p.safe_card(self.settings.address)),

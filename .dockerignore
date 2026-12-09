@@ -1,0 +1,13 @@
+**
+!Cargo.toml
+!Cargo.lock
+!package.json
+!package-lock.json
+!vite.config.js
+!frontend/
+!frontend/**
+!src/
+!src/**
+!public/
+!public/**
+public/ui/

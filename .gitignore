@@ -1,4 +1,5 @@
 node_modules/
+/public/ui/
 data/
 .env
 .DS_Store
