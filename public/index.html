@@ -36,8 +36,8 @@
 
   <main id="home">
     <section class="hero" id="content" tabindex="-1" data-enter aria-labelledby="hero-title">
-      <picture class="hero-scene hero__media" data-visual data-enter-media>
-        <source media="(max-width: 720px), (max-width: 860px) and (orientation: portrait)"
+      <picture class="hero-scene" data-visual>
+        <source media="(max-width: 720px), (max-width: 1120px) and (orientation: portrait)"
           srcset="/assets/yekaterinburg-new-year-mobile.webp" width="660" height="714">
         <img src="/assets/yekaterinburg-new-year.webp" width="1672" height="941" fetchpriority="high"
           alt="Новогодняя ёлка в снегу перед подсвеченным Домом Севастьянова в Екатеринбурге">
@@ -45,12 +45,18 @@
       <div class="wrap">
         <div class="hero-text">
           <div class="hero-copy">
-            <h1 id="hero-title" data-enter-whole>Тайный Санта</h1>
+            <div class="hero-title-ink" data-hero-title>
+              <h1 id="hero-title" data-enter-whole><span>Тайный</span> <span>Санта</span></h1>
+            </div>
             <div class="actions hero-actions">
               <a class="btn btn-primary" href="/create">Создать игру</a>
               <a class="btn btn-secondary" href="/quick">Быстрая жеребьёвка</a>
             </div>
           </div>
+        </div>
+        <div class="hero-countdown" data-new-year hidden>
+          <p data-countdown-label>До Нового года</p>
+          <time class="hero-countdown-value"><strong data-countdown-days></strong> <span data-countdown-unit></span></time>
         </div>
       </div>
     </section>

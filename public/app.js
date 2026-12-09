@@ -1,5 +1,6 @@
 import { init as motion } from './assets/taste/motion/motion.js';
 import { mountAll } from './assets/taste/moments/moments.js';
+import { startHero } from './hero.js';
 
 const home = document.querySelector('#home');
 const app = document.querySelector('#app');
@@ -724,6 +725,7 @@ document.querySelector('.skip-link').addEventListener('click', event => {
 });
 window.addEventListener('hashchange', () => navigate());
 setInterval(loadChat, 4500);
+startHero(document.querySelector('.hero'));
 motion();
 mountAll();
 navigate(true);
