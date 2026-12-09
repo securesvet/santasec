@@ -1,0 +1,538 @@
+use crate::{
+    ApiError,
+    draw::{self, Id, Pairs},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+pub const MAX_PLAYERS: usize = 200;
+
+pub fn token() -> Uuid {
+    Uuid::new_v4()
+}
+
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Owner,
+    CoHost,
+    Join,
+    Player(Id),
+    Results,
+}
+
+impl Role {
+    pub fn manager(self) -> bool {
+        matches!(self, Self::Owner | Self::CoHost)
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Settings {
+    pub title: String,
+    pub budget: String,
+    pub date: String,
+    pub rules: String,
+    pub address: bool,
+    pub circle: bool,
+    pub questions: Vec<String>,
+}
+
+pub fn clean(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+impl Settings {
+    pub fn validate(mut self) -> Result<Self, ApiError> {
+        self.title = clean(&self.title, 90);
+        if self.title.is_empty() {
+            return Err(ApiError::bad("Введите название игры."));
+        }
+        self.budget = clean(&self.budget, 70);
+        self.date = clean(&self.date, 10);
+        if !self.date.is_empty()
+            && (self.date.len() != 10
+                || !self.date.bytes().enumerate().all(|(i, b)| {
+                    if i == 4 || i == 7 {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                }))
+        {
+            return Err(ApiError::bad("Укажите дату в календаре."));
+        }
+        self.rules = clean(&self.rules, 2000);
+        self.questions = self
+            .questions
+            .iter()
+            .map(|question| clean(question, 180))
+            .filter(|question| !question.is_empty())
+            .take(10)
+            .collect();
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Card {
+    pub name: String,
+    pub wishes: String,
+    pub address: String,
+    pub answers: Vec<String>,
+    pub email: String,
+}
+
+impl Card {
+    pub fn validate(mut self, settings: &Settings) -> Result<Self, ApiError> {
+        self.name = clean(&self.name, 70);
+        if self.name.is_empty() {
+            return Err(ApiError::bad("Введите имя участника."));
+        }
+        self.wishes = clean(&self.wishes, 2000);
+        self.address = if settings.address {
+            clean(&self.address, 600)
+        } else {
+            String::new()
+        };
+        self.answers = self
+            .answers
+            .iter()
+            .take(settings.questions.len())
+            .map(|answer| clean(answer, 500))
+            .collect();
+        self.email = clean(&self.email, 254);
+        if !self.email.is_empty() && !valid_email(&self.email) {
+            return Err(ApiError::bad("Проверьте адрес электронной почты."));
+        }
+        Ok(self)
+    }
+}
+
+fn valid_email(email: &str) -> bool {
+    email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && domain
+                .split_once('.')
+                .is_some_and(|(name, zone)| !name.is_empty() && !zone.is_empty())
+            && !domain.contains('@')
+            && !email
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || "<>,;".contains(c))
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Player {
+    pub id: Id,
+    pub key: Uuid,
+    pub card: Card,
+    pub joined: bool,
+    pub revealed: bool,
+    pub sent: bool,
+    pub received: bool,
+}
+
+impl Player {
+    fn safe_card(&self, address: bool) -> Value {
+        json!({
+            "name": self.card.name,
+            "wishes": self.card.wishes,
+            "address": if address { &self.card.address } else { "" },
+            "answers": self.card.answers,
+        })
+    }
+
+    fn manager_view(&self, address: bool) -> Value {
+        json!({
+            "id": self.id, "token": self.key, "joined": self.joined, "revealed": self.revealed,
+            "sent": self.sent, "received": self.received, "card": self.safe_card(address),
+            "email": self.card.email,
+        })
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct Event {
+    text: String,
+    at: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Message {
+    channel: String,
+    author: String,
+    label: String,
+    text: String,
+    at: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Game {
+    pub owner: Uuid,
+    pub lobby: Uuid,
+    pub results: Uuid,
+    pub cohosts: Vec<Uuid>,
+    pub quick: bool,
+    pub settings: Settings,
+    pub players: BTreeMap<Id, Player>,
+    pub next_player: Id,
+    pub pairs: Pairs,
+    pub rules: Vec<(Id, Id)>,
+    events: Vec<Event>,
+    messages: Vec<Message>,
+}
+
+impl Game {
+    pub fn new(settings: Settings, quick: bool) -> Self {
+        let mut game = Self {
+            owner: token(),
+            lobby: token(),
+            results: token(),
+            cohosts: Vec::new(),
+            quick,
+            settings,
+            players: BTreeMap::new(),
+            next_player: 1,
+            pairs: Pairs::new(),
+            rules: Vec::new(),
+            events: Vec::new(),
+            messages: Vec::new(),
+        };
+        game.event("Игра создана");
+        game
+    }
+
+    pub fn event(&mut self, text: impl Into<String>) {
+        if self.events.len() >= 600 {
+            self.events.remove(0);
+        }
+        self.events.push(Event {
+            text: text.into(),
+            at: now(),
+        });
+    }
+
+    pub fn add(&mut self, card: Card, joined: bool) -> Result<(Id, Uuid), ApiError> {
+        if self.players.len() >= MAX_PLAYERS {
+            return Err(ApiError::bad("В игре может быть до 200 участников."));
+        }
+        let card = card.validate(&self.settings)?;
+        let key = token();
+        let id = self.next_player;
+        self.next_player += 1;
+        self.event(format!(
+            "{} — {}",
+            card.name,
+            if joined {
+                "присоединился к игре"
+            } else {
+                "добавлен в игру"
+            }
+        ));
+        self.players.insert(
+            id,
+            Player {
+                id,
+                key,
+                card,
+                joined,
+                revealed: false,
+                sent: false,
+                received: false,
+            },
+        );
+        Ok((id, key))
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = (Uuid, Role)> + '_ {
+        let public = if self.quick {
+            (self.results, Role::Results)
+        } else {
+            (self.lobby, Role::Join)
+        };
+        [(self.owner, Role::Owner), public]
+            .into_iter()
+            .chain(self.cohosts.iter().map(|&key| (key, Role::CoHost)))
+            .chain(
+                self.players
+                    .values()
+                    .map(|player| (player.key, Role::Player(player.id))),
+            )
+    }
+
+    pub fn role(&self, key: Uuid) -> Option<Role> {
+        self.links()
+            .find_map(|(id, role)| (id == key).then_some(role))
+    }
+
+    pub fn find_draw(&self, pins: &Pairs) -> Result<Pairs, ApiError> {
+        let ids = self.players.keys().copied().collect::<Vec<_>>();
+        if ids.len() < 2 {
+            return Err(ApiError::bad("Добавьте хотя бы двух участников."));
+        }
+        draw::distribute(&ids, &self.rules, self.settings.circle, pins).ok_or_else(|| {
+            ApiError::bad("Не удалось распределить участников. Проверьте исключения, ручные назначения и настройку круга.")
+        })
+    }
+
+    pub fn publish(&mut self, pins: &Pairs) -> Result<(), ApiError> {
+        let assignments = self.find_draw(pins)?;
+        let changed = self
+            .pairs
+            .iter()
+            .any(|(id, recipient)| assignments.get(id) != Some(recipient));
+        if changed {
+            self.clear_pair_messages();
+            self.clear_progress();
+        }
+        self.pairs = assignments;
+        self.event("Жеребьёвка опубликована");
+        Ok(())
+    }
+
+    pub fn add_late(&mut self) -> Result<(), ApiError> {
+        let pending: Vec<_> = self
+            .players
+            .keys()
+            .copied()
+            .filter(|id| !self.pairs.contains_key(id))
+            .collect();
+        if self.pairs.is_empty() || pending.is_empty() {
+            return Err(ApiError::bad("Нет новых участников для распределения."));
+        }
+        if pending.len() > 1
+            && !self.settings.circle
+            && let Some(matches) = draw::distribute(&pending, &self.rules, false, &Pairs::new())
+        {
+            self.pairs.extend(matches);
+            self.event("Новые участники разыграны между собой");
+            return Ok(());
+        }
+        let mut next = self.pairs.clone();
+        let mut adjusted = Vec::new();
+        for player in pending {
+            let option = next
+                .iter()
+                .find(|&(&a, &b)| {
+                    let fresh = !self.players[&a].revealed
+                        && !self.players[&a].sent
+                        && !self.players[&b].received;
+                    fresh
+                        && draw::allowed(&self.rules, a, player)
+                        && draw::allowed(&self.rules, player, b)
+                })
+                .map(|(&a, &b)| (a, b));
+            let (giver, recipient) = option.ok_or_else(|| ApiError::bad(
+                "Не удалось добавить участников без изменения открытых пар. Проверьте исключения или проведите жеребьёвку заново.",
+            ))?;
+            next.insert(giver, player);
+            next.insert(player, recipient);
+            adjusted.push(giver);
+        }
+        for giver in adjusted {
+            let channel = format!("pair:{giver}");
+            self.messages.retain(|message| message.channel != channel);
+        }
+        self.pairs = next;
+        self.event("Новые участники добавлены в жеребьёвку");
+        Ok(())
+    }
+
+    pub fn reset(&mut self) {
+        self.pairs.clear();
+        self.clear_pair_messages();
+        self.clear_progress();
+        self.event("Жеребьёвка сброшена");
+    }
+
+    fn clear_pair_messages(&mut self) {
+        self.messages
+            .retain(|message| !message.channel.starts_with("pair:"));
+    }
+
+    fn clear_progress(&mut self) {
+        for player in self.players.values_mut() {
+            player.revealed = false;
+            player.sent = false;
+            player.received = false;
+        }
+    }
+
+    pub fn remove(&mut self, id: Id) -> Result<(), ApiError> {
+        if !self.players.contains_key(&id) {
+            return Err(ApiError::missing());
+        }
+        if let Some(&next) = self.pairs.get(&id) {
+            let previous = self
+                .pairs
+                .iter()
+                .find_map(|(&a, &b)| (b == id).then_some(a));
+            let previous = previous.ok_or_else(|| ApiError::bad("Сначала сбросьте жеребьёвку."))?;
+            if !draw::allowed(&self.rules, previous, next) {
+                return Err(ApiError::bad(
+                    "Сначала попросите организатора сбросить жеребьёвку. После удаления нарушится распределение.",
+                ));
+            }
+            self.pairs.remove(&id);
+            self.pairs.insert(previous, next);
+            self.messages
+                .retain(|m| m.channel != format!("pair:{previous}"));
+            let giver = self.players.get_mut(&previous).unwrap();
+            giver.revealed = false;
+            giver.sent = false;
+            self.players.get_mut(&next).unwrap().received = false;
+        }
+        let player = self.players.remove(&id).unwrap();
+        self.rules.retain(|&(a, b)| a != id && b != id);
+        self.messages
+            .retain(|m| m.channel != format!("host:{id}") && m.channel != format!("pair:{id}"));
+        self.event(format!("{} — карточка удалена", player.card.name));
+        Ok(())
+    }
+
+    pub fn set_rules(&mut self, rules: Vec<(Id, Id)>) -> Result<(), ApiError> {
+        if rules.iter().any(|&(a, b)| {
+            a == b || !self.players.contains_key(&a) || !self.players.contains_key(&b)
+        }) {
+            return Err(ApiError::bad("Выберите двух разных участников."));
+        }
+        if rules.iter().any(|&(a, b)| self.pairs.get(&a) == Some(&b)) {
+            return Err(ApiError::bad(
+                "Исключение совпадает с опубликованной парой. Сначала сбросьте жеребьёвку.",
+            ));
+        }
+        self.rules = rules;
+        self.event("Исключения изменены");
+        Ok(())
+    }
+
+    fn channel(
+        &self,
+        role: Role,
+        name: &str,
+        target: Option<Id>,
+    ) -> Result<(String, String, String), ApiError> {
+        let person = match role {
+            Role::Player(id) => self.players.get(&id),
+            _ => None,
+        };
+        let details = match (role, name, person) {
+            (_, "group", Some(p)) => ("group".into(), p.id.to_string(), p.card.name.clone()),
+            (_, "host", Some(p)) => (
+                format!("host:{}", p.id),
+                p.id.to_string(),
+                p.card.name.clone(),
+            ),
+            (_, "recipient", Some(p)) if self.pairs.contains_key(&p.id) => (
+                format!("pair:{}", p.id),
+                p.id.to_string(),
+                "Тайный Санта".into(),
+            ),
+            (_, "santa", Some(p)) => {
+                let giver = self
+                    .pairs
+                    .iter()
+                    .find_map(|(&from, &to)| (to == p.id).then_some(from))
+                    .ok_or_else(ApiError::missing)?;
+                (
+                    format!("pair:{giver}"),
+                    p.id.to_string(),
+                    "Подопечный".into(),
+                )
+            }
+            (r, "group", _) if r.manager() => ("group".into(), "host".into(), "Организатор".into()),
+            (r, "host", _) if r.manager() => {
+                let id = target
+                    .filter(|id| self.players.contains_key(id))
+                    .ok_or_else(ApiError::missing)?;
+                (format!("host:{id}"), "host".into(), "Организатор".into())
+            }
+            _ => return Err(ApiError::missing()),
+        };
+        Ok(details)
+    }
+
+    pub fn chat(
+        &mut self,
+        role: Role,
+        name: &str,
+        target: Option<Id>,
+        text: Option<&str>,
+    ) -> Result<Value, ApiError> {
+        if self.quick {
+            return Err(ApiError::missing());
+        }
+        let (channel, author, label) = self.channel(role, name, target)?;
+        if let Some(text) = text {
+            let text = clean(text, 3000);
+            if text.is_empty() {
+                return Err(ApiError::bad("Введите сообщение."));
+            }
+            if self.messages.len() >= 3000 {
+                self.messages.remove(0);
+            }
+            self.messages.push(Message {
+                channel: channel.clone(),
+                author: author.clone(),
+                label,
+                text,
+                at: now(),
+            });
+        }
+        let result = self.messages.iter().rev().filter(|message| message.channel == channel).take(100)
+            .map(|message| json!({"mine": message.author == author, "label": message.label, "text": message.text, "at": message.at}))
+            .collect::<Vec<_>>();
+        Ok(json!(result.into_iter().rev().collect::<Vec<_>>()))
+    }
+
+    pub fn view(&self, role: Role, mail: bool) -> Value {
+        let drawn = !self.pairs.is_empty();
+        let pending = self.players.len().saturating_sub(self.pairs.len());
+        let manager = |owner: bool| {
+            json!({
+                "owner": owner, "settings": self.settings, "quick": self.quick, "drawn": drawn, "pending": pending,
+                "lobby": self.lobby, "results": self.results, "rules": self.rules, "mail": mail,
+                "cohosts": if owner { &self.cohosts[..] } else { &[] },
+                "players": self.players.values().map(|player| player.manager_view(self.settings.address)).collect::<Vec<_>>(),
+                "events": self.events.iter().rev().take(100).collect::<Vec<_>>(),
+            })
+        };
+        match role {
+            Role::Owner => manager(true),
+            Role::CoHost => manager(false),
+            Role::Join => {
+                json!({"settings": self.settings, "count": self.players.len(), "drawn": drawn})
+            }
+            Role::Results => json!({
+                "title": self.settings.title,
+                "players": self.players.values().map(|p| json!({"id": p.id, "name": p.card.name})).collect::<Vec<_>>(),
+            }),
+            Role::Player(id) => {
+                let p = &self.players[&id];
+                let recipient = self
+                    .pairs
+                    .get(&id)
+                    .filter(|_| p.revealed)
+                    .and_then(|id| self.players.get(id));
+                json!({
+                    "settings": self.settings, "quick": self.quick, "drawn": self.pairs.contains_key(&id),
+                    "card": p.safe_card(self.settings.address), "email": p.card.email,
+                    "sent": p.sent, "received": p.received, "joined": p.joined, "recipient":
+                        recipient.map(|p| p.safe_card(self.settings.address)),
+                })
+            }
+        }
+    }
+}

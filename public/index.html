@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru" data-type="software" data-radius="round" data-buttons="pill" data-ground="sand" data-motion>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Бесплатная жеребьёвка Тайного Санты для семьи, друзей и коллег. Создайте игру или проведите быструю жеребьёвку по списку имён.">
+  <meta name="theme-color" content="#f7f2e9">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Тайный Санта — обмен подарками">
+  <meta property="og:description" content="Пригласите близких и проведите жеребьёвку. У каждого будет свой секрет.">
+  <meta property="og:image" content="/assets/presents.webp">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Тайный Санта — обмен подарками</title>
+  <link rel="icon" href="/assets/gift.png" type="image/png">
+  <link rel="stylesheet" href="/assets/fonts.css">
+  <link rel="stylesheet" href="/assets/taste/motion/motion.css">
+  <link rel="stylesheet" href="/assets/taste/moments/word-highlight/moment.css">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/assets/enter.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <!-- Software, split hero, warm paper and cranberry, Prata and Golos Text, word-highlight. -->
+  <header class="nav topbar">
+    <div class="wrap topbar-inner">
+      <a class="skip-link" href="#content">Перейти к содержанию</a>
+      <a class="brand" href="/"><span class="gift-mark" aria-hidden="true"><i></i></span><span>Тайный Санта</span></a>
+      <nav class="main-nav" aria-label="Основное меню">
+        <a href="/#how">Как играть</a>
+        <a href="/#faq">Вопросы</a>
+      </nav>
+      <a class="btn btn-secondary nav-games" href="/games">Мои игры</a>
+    </div>
+  </header>
+
+  <main id="home">
+    <section class="hero" id="content" tabindex="-1" data-enter aria-labelledby="hero-title">
+      <div class="wrap"><div class="hero-text hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow"><span aria-hidden="true">✦</span> Онлайн-жеребьёвка</p>
+          <h1 id="hero-title" data-enter-whole>Тайный <span>Санта</span></h1>
+          <p class="hero-blurb">Устройте обмен подарками с друзьями, семьёй или коллегами. Каждый узнает только имя того, кому готовит подарок.</p>
+          <div class="actions hero-actions">
+            <a class="btn btn-primary" href="/create">Создать игру</a>
+            <a class="btn btn-secondary" href="/quick">Быстрая жеребьёвка</a>
+          </div>
+          <p class="hero-note">До 200 участников · Бесплатно · Без рекламы</p>
+        </div>
+        <div class="hero-media hero-visual" data-visual data-enter-media>
+          <img src="/assets/presents.webp" width="1260" height="1009" fetchpriority="high" alt="Подарки в красной и зелёной упаковке с бархатной лентой">
+        </div>
+      </div></div>
+    </section>
+
+    <section class="how section" id="how" aria-labelledby="how-title">
+      <div class="wrap how-grid">
+        <div>
+          <h2 id="how-title">Как играть</h2>
+          <ol class="steps">
+            <li><h3>Соберите участников</h3><p>Создайте игру, укажите бюджет и дату. Отправьте приглашение в общий чат.</p></li>
+            <li><h3>Поделитесь пожеланиями</h3><p>Участники заполнят анкеты. Вы сможете настроить исключения для тех, кому нельзя дарить друг другу.</p></li>
+            <li><h3>Проведите жеребьёвку</h3><p>Каждый откроет свою карточку, узнает подопечного и сможет написать ему анонимно.</p></li>
+          </ol>
+        </div>
+        <div class="demo-stage frame" data-visual>
+          <article class="app-frame demo-card" aria-label="Пример карточки подопечного">
+            <div class="demo-top"><span class="gift-mark" aria-hidden="true"><i></i></span> Зимний обмен</div>
+            <div class="demo-body">
+              <p class="eyebrow">Ты готовишь подарок для</p>
+              <p class="demo-name">Маша</p>
+              <p class="demo-wish"><strong>Пожелания</strong><span>Хочу настольную игру или что-нибудь для домашних вечеров.</span></p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title" data-moment="word-highlight">
+      <div class="wrap faq-grid">
+        <h2 id="faq-title" class="mo-wh__text">Что нужно знать <strong>перед обменом</strong></h2>
+        <div class="question-list">
+          <details><summary>Чем быстрая жеребьёвка отличается от игры?</summary><p>Для быстрой жеребьёвки достаточно имён. Полная игра добавляет приглашения, пожелания, бюджет, дату, чат и статусы подарков.</p></details>
+          <details><summary>Сколько человек могут играть?</summary><p>От двух до двухсот. Для круговой жеребьёвки соберите хотя бы троих, чтобы участники не вытянули друг друга.</p></details>
+          <details><summary>Кто увидит результаты?</summary><p>Участник по личной ссылке увидит своего подопечного. Организатор сможет открыть пары отдельным действием.</p></details>
+          <details><summary>Как вернуться к моей игре?</summary><p>Откройте сохранённую личную ссылку. На устройстве, с которого вы открывали игру, она также появится в разделе «Мои игры».</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <main id="app" class="app wrap" hidden tabindex="-1"></main>
+  <footer class="closing site-footer">
+    <div class="wrap">
+      <div class="close-content">
+        <div>
+          <h2>Готовы обменяться подарками?</h2>
+          <p>Пригласите тех, кому хочется подарить сюрприз.</p>
+          <a class="btn btn-primary" href="/create">Создать игру</a>
+        </div>
+        <div class="close-photo" data-visual>
+          <img src="/assets/envelope.webp" width="1100" height="881" loading="lazy" alt="Светлый конверт с сургучной печатью и еловой веткой">
+        </div>
+      </div>
+      <div class="footer-line">
+        <a class="brand" href="/"><span class="gift-mark" aria-hidden="true"><i></i></span>Тайный Санта</a>
+        <nav class="footer-nav" aria-label="Дополнительные ссылки">
+          <a href="/#how">Как играть</a><a href="/#faq">Вопросы</a><a href="/privacy">Приватность</a>
+        </nav>
+      </div>
+    </div>
+  </footer>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
