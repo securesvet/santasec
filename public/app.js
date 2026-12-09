@@ -97,7 +97,7 @@ function onHome(hash, initial) {
   home.hidden = false;
   app.hidden = true;
   document.body.classList.remove('in-app');
-  document.title = 'Тайный Санта — обмен подарками';
+  document.title = 'Тайный Санта';
   requestAnimationFrame(() => {
     const anchor = ['#how', '#faq', '#content'].includes(hash) && document.getElementById(hash.slice(1));
     if (anchor) {

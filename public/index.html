@@ -1,18 +1,18 @@
 <!doctype html>
-<html lang="ru" data-type="software" data-radius="round" data-buttons="pill" data-ground="sand" data-motion>
+<html lang="ru" data-type="software" data-radius="soft" data-buttons="solid" data-ground="sky" data-motion>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Бесплатная жеребьёвка Тайного Санты для семьи, друзей и коллег. Создайте игру или проведите быструю жеребьёвку по списку имён.">
-  <meta name="theme-color" content="#f7f2e9">
+  <meta name="theme-color" content="#f5f8fc">
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Тайный Санта — обмен подарками">
+  <meta property="og:title" content="Тайный Санта">
   <meta property="og:description" content="Пригласите близких и проведите жеребьёвку. У каждого будет свой секрет.">
   <meta property="og:image" content="/assets/presents.webp">
   <meta name="twitter:card" content="summary_large_image">
-  <title>Тайный Санта — обмен подарками</title>
+  <title>Тайный Санта</title>
   <link rel="icon" href="/assets/gift.png" type="image/png">
   <link rel="stylesheet" href="/assets/fonts.css">
   <link rel="stylesheet" href="/assets/taste/motion/motion.css">
@@ -22,7 +22,6 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <!-- Software, split hero, warm paper and cranberry, Prata and Golos Text, word-highlight. -->
   <header class="nav topbar">
     <div class="wrap topbar-inner">
       <a class="skip-link" href="#content">Перейти к содержанию</a>
@@ -39,14 +38,11 @@
     <section class="hero" id="content" tabindex="-1" data-enter aria-labelledby="hero-title">
       <div class="wrap"><div class="hero-text hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span aria-hidden="true">✦</span> Онлайн-жеребьёвка</p>
-          <h1 id="hero-title" data-enter-whole>Тайный <span>Санта</span></h1>
-          <p class="hero-blurb">Устройте обмен подарками с друзьями, семьёй или коллегами. Каждый узнает только имя того, кому готовит подарок.</p>
+          <h1 id="hero-title" data-enter-whole>Тайный Санта</h1>
           <div class="actions hero-actions">
             <a class="btn btn-primary" href="/create">Создать игру</a>
             <a class="btn btn-secondary" href="/quick">Быстрая жеребьёвка</a>
           </div>
-          <p class="hero-note">До 200 участников · Бесплатно · Без рекламы</p>
         </div>
         <div class="hero-media hero-visual" data-visual data-enter-media>
           <img src="/assets/presents.webp" srcset="/assets/presents-small.webp 640w, /assets/presents.webp 1260w"
@@ -70,7 +66,7 @@
           <article class="app-frame demo-card" aria-label="Пример карточки подопечного">
             <div class="demo-top"><span class="gift-mark" aria-hidden="true"><i></i></span> Зимний обмен</div>
             <div class="demo-body">
-              <p class="eyebrow">Ты готовишь подарок для</p>
+              <p class="demo-label">Ваш подопечный</p>
               <p class="demo-name">Маша</p>
               <p class="demo-wish"><strong>Пожелания</strong><span>Хочу настольную игру или что-нибудь для домашних вечеров.</span></p>
             </div>
@@ -81,7 +77,7 @@
 
     <section class="section faq" id="faq" aria-labelledby="faq-title" data-moment="word-highlight">
       <div class="wrap faq-grid">
-        <h2 id="faq-title" class="mo-wh__text">Что нужно знать <strong>перед обменом</strong></h2>
+        <h2 id="faq-title" class="mo-wh__text">Вопросы <strong>об игре</strong></h2>
         <div class="question-list">
           <details><summary>Чем быстрая жеребьёвка отличается от игры?</summary><p>Для быстрой жеребьёвки достаточно имён. Полная игра добавляет приглашения, пожелания, бюджет, дату, чат и статусы подарков.</p></details>
           <details><summary>Сколько человек могут играть?</summary><p>От двух до двухсот. Для круговой жеребьёвки соберите хотя бы троих, чтобы участники не вытянули друг друга.</p></details>
@@ -98,7 +94,6 @@
       <div class="close-content">
         <div>
           <h2>Готовы обменяться подарками?</h2>
-          <p>Пригласите тех, кому хочется подарить сюрприз.</p>
           <a class="btn btn-primary" href="/create">Создать игру</a>
         </div>
         <div class="close-photo" data-visual>
