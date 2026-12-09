@@ -38,4 +38,6 @@ cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Интерфейс использует Taste Skill для построения экрана, микроанимаций и проверки в браузере. Шрифт Golos Text поставляется локально под SIL Open Font License. Главная иллюстрация создана для проекта.
+Интерфейс использует Taste Skill для построения экрана, микроанимаций и проверки в браузере. Шрифты Prata и Golos Text поставляются локально под SIL Open Font License.
+
+Панорама на главной — сгенерированная новогодняя иллюстрация по [фотографии Дома Севастьянова Вячеслава Бухарова](https://commons.wikimedia.org/wiki/File:Views_of_Yekaterinburg_(2025-12-27)_-_0_6.jpg). Иллюстрация и её мобильное кадрирование распространяются по [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
