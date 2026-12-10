@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
 import { render as mountSolid } from 'solid-js/web';
 import { AccountControls, RecipientCard, Screen } from './views.jsx';
+import { previewTreeInFrame } from './tree-home-preview.jsx';
 import { gamePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
 import { portrait, uploadPortrait, playReveal, playPack, stormTransition } from '../public/letter.js';
@@ -45,6 +46,7 @@ let alertsEmail;
 let alertsRequest;
 let chatViewKey = '';
 let revealing = false;
+const treePages = ['trees', 'trees/upload', 'trees/mine', 'trees/moderation', 'trees/home'];
 
 const e = (value = '') => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -209,7 +211,7 @@ async function navigate(initial = false) {
     try {
       const session = await accountRequest();
       if (generation !== current) return;
-      if (!session.email && !['login', 'privacy'].includes(name)) return requireLogin();
+      if (!session.email && !['login', 'privacy', 'trees'].includes(name)) return requireLogin();
       account = session;
       renderProfileMenu();
       if (name === 'games') accountGames = await accountRequest('/games');
@@ -290,9 +292,9 @@ function render() {
   }
   const local = route.name === 'games' ? getSaved().filter(item => item && /^\/?#\/(manage|play)\/[a-f0-9-]+$/i.test(item.href))
     .map(item => ({ ...item, href: item.href.startsWith('/') ? item.href : '/' + item.href })) : [];
-  if (['create', 'games', 'manage', 'play', 'join', 'results', 'login', 'profile', 'settings', 'privacy'].includes(route.name)) {
+  if (['create', 'games', 'manage', 'play', 'join', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
     setScreen({ name: route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
-      loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local] });
+      loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], signIn: requireLogin });
   } else {
     showStatus({ title: 'Страница не найдена' });
   }
@@ -543,9 +545,9 @@ async function handleSubmit(form, fields) {
       break;
     }
     case 'notification-settings': {
-      const { enabled, messages, draws } = form.elements;
+      const { enabled, messages, draws, tree_reviews: treeReviews } = form.elements;
       account.notificationPreferences = await accountRequest('/notifications/settings', {
-        enabled: enabled.checked, messages: messages.checked, draws: draws.checked,
+        enabled: enabled.checked, messages: messages.checked, draws: draws.checked, tree_reviews: treeReviews.checked,
       });
       notify('Настройки уведомлений сохранены');
       break;
@@ -900,5 +902,10 @@ document.addEventListener('visibilitychange', loadChat);
 setInterval(loadChat, 4500);
 setInterval(loadNotifications, 20_000);
 setInterval(refreshRoster, 5500);
-startHero(document.querySelector('.hero'));
-navigate(true);
+const showTree = startHero(document.querySelector('.hero'));
+if (location.pathname === '/trees/preview') {
+  previewTreeInFrame(showTree);
+  loadSantaCount();
+} else {
+  navigate(true);
+}

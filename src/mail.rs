@@ -43,6 +43,9 @@ pub enum Notice {
         title: String,
         href: String,
     },
+    TreeReview {
+        approved: bool,
+    },
 }
 
 impl Notice {
@@ -50,6 +53,7 @@ impl Notice {
         match self {
             Self::Chat { .. } => Kind::Message,
             Self::Draw { .. } => Kind::Draw,
+            Self::TreeReview { .. } => Kind::TreeReview,
         }
     }
 
@@ -342,6 +346,20 @@ impl Mail {
                 "Открыть жеребьёвку",
                 None,
             ),
+            Some(Notice::TreeReview { approved }) => {
+                let (subject, detail) = if *approved {
+                    (
+                        "Фото ёлки опубликовано",
+                        "Ваше фото теперь видно в витрине ёлок.",
+                    )
+                } else {
+                    (
+                        "Фото ёлки отклонено",
+                        "Ваше фото не показывается в витрине ёлок.",
+                    )
+                };
+                (subject, detail, "/trees/mine", "Посмотреть мои фото", None)
+            }
             None => (
                 "Новое сообщение в «Тайном Санте»",
                 "",

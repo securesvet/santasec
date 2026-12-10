@@ -30,6 +30,7 @@
   <link rel="stylesheet" href="/assets/taste/moments/word-highlight/moment.css">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/game.css">
+  <link rel="stylesheet" href="/trees.css">
   <script src="/assets/enter.js"></script>
   <script type="module" src="/ui/app.js"></script>
   <script type="module" src="/assets/taste/motion/motion.js"></script>
@@ -39,10 +40,10 @@
   <header class="nav topbar">
     <div class="wrap topbar-inner">
       <a class="skip-link" href="#content">Перейти к содержанию</a>
-      <a class="brand" href="/"><img class="santa-mark" src="/assets/santa-hat.png" width="36" height="36" alt=""><span>Тайный Санта</span></a>
+      <a class="brand" href="/"><img class="brand-logo" src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="Тайный Санта"></a>
       <nav class="main-nav" aria-label="Основное меню">
-        <a href="/#how">Как играть</a>
-        <a href="/#faq">Вопросы</a>
+        <a href="/trees">Витрина ёлок</a>
+        <a href="/games">Мои игры</a>
       </nav>
       <div class="topbar-account nav-games">
         <details class="notification-menu" hidden>
@@ -75,19 +76,32 @@
       </picture>
       <div class="wrap">
         <div class="hero-text">
-          <h1 id="hero-title" data-enter-whole>Тайный Санта</h1>
+          <h1 id="hero-title" class="hero-wordmark" data-enter-whole>
+            <span class="visually-hidden">Тайный Санта</span>
+            <picture>
+              <source media="(max-width: 720px), (max-width: 1120px) and (orientation: portrait)"
+                srcset="/assets/santa-wordmark-stacked.webp" width="546" height="436">
+              <img src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="">
+            </picture>
+          </h1>
           <div class="hero-countdown" data-new-year hidden>
             <p class="hero-countdown-label" data-countdown-label>До Нового года</p>
             <time class="hero-countdown-value"><span data-countdown-days data-hero-depth></span> <span data-countdown-unit></span></time>
           </div>
           <div class="actions hero-actions">
             <a class="btn btn-primary" href="/create">Создать игру</a>
+            <a class="btn btn-secondary" href="/trees">Витрина ёлок</a>
           </div>
         </div>
         <div class="hero-metrics">
+          <a class="hero-tree-credit" data-hero-tree-credit href="/trees" hidden></a>
           <div class="hero-santas" data-santa-counter hidden>
-            <p>Тайных Сант на сайте</p>
-            <p class="hero-santas-value" data-santa-count></p>
+            <div>
+              <p>Тайных Сант на сайте</p>
+              <p class="hero-santas-value" data-santa-count></p>
+            </div>
+            <img class="hero-santas-photo" src="/assets/santa-counter.webp" width="344" height="215"
+              alt="Санта с подарком за ноутбуком" loading="lazy" decoding="async">
           </div>
         </div>
       </div>
@@ -153,9 +167,9 @@
         </div>
       </div>
       <div class="footer-line">
-        <a class="brand" href="/"><img class="santa-mark" src="/assets/santa-hat.png" width="36" height="36" alt="">Тайный Санта</a>
+        <a class="brand" href="/"><img class="brand-logo" src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="Тайный Санта"></a>
         <nav class="footer-nav" aria-label="Дополнительные ссылки">
-          <a href="/#how">Как играть</a><a href="/#faq">Вопросы</a><a href="/privacy">Приватность</a>
+          <a href="/#how">Как играть</a><a href="/#faq">Вопросы</a><a href="/trees">Витрина ёлок</a><a href="/privacy">Приватность</a>
         </nav>
         <p class="image-credit">
           Иллюстрация по <a href="https://commons.wikimedia.org/wiki/File:Views_of_Yekaterinburg_(2025-12-27)_-_0_6.jpg">фото Вячеслава Бухарова</a> ·

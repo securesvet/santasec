@@ -140,9 +140,10 @@ pub async fn status(State(app): State<App>, headers: HeaderMap) -> ApiResult<Jso
             Some(email) => profile(db, email)?,
             None => Default::default(),
         };
-        Ok(Json(
-            json!({"email": email, "mail": mail, "name": name, "avatar": avatar}),
-        ))
+        let tree_moderator = email.as_deref().is_some_and(crate::trees::is_moderator);
+        Ok(Json(json!({
+            "email": email, "mail": mail, "name": name, "avatar": avatar, "tree_moderator": tree_moderator,
+        })))
     })
     .await
 }
