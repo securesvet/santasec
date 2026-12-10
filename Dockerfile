@@ -26,6 +26,7 @@ COPY --from=build /build/target/release/santasec /usr/local/bin/santasec
 COPY --from=frontend --chown=10001:10001 /build/public/ public/
 
 ENV BIND_ADDR=0.0.0.0:8080 \
+    PUBLIC_URL=https://santasec.ru/ \
     DATABASE_PATH=/data/santasec.sqlite3 \
     PUBLIC_DIR=/app/public
 EXPOSE 8080

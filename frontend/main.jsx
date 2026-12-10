@@ -101,7 +101,7 @@ function onHome(hash, initial) {
   app.hidden = true;
   document.body.classList.remove('in-app');
   document.title = 'Тайный Санта — бесплатная жеребьёвка онлайн';
-  loadGiftCount();
+  loadSantaCount();
   requestAnimationFrame(() => {
     const anchor = ['#how', '#faq', '#content'].includes(hash) && document.getElementById(hash.slice(1));
     if (anchor) {
@@ -111,12 +111,12 @@ function onHome(hash, initial) {
   });
 }
 
-async function loadGiftCount() {
-  const counter = document.querySelector('[data-gift-counter]');
+async function loadSantaCount() {
+  const counter = document.querySelector('[data-santa-counter]');
   try {
     const stats = await request('stats', null, null);
-    if (!Number.isSafeInteger(stats.received_gifts) || stats.received_gifts < 0) return;
-    counter.querySelector('[data-gift-count]').textContent = stats.received_gifts.toLocaleString('ru-RU');
+    if (!Number.isSafeInteger(stats.registered_santas) || stats.registered_santas < 0) return;
+    counter.querySelector('[data-santa-count]').textContent = stats.registered_santas.toLocaleString('ru-RU');
     counter.hidden = false;
   } catch { /* The statistic is optional when the API is unavailable. */ }
 }

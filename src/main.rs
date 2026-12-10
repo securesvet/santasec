@@ -272,15 +272,19 @@ async fn view(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Valu
 
 async fn stats(State(app): State<App>) -> ApiResult<Json<Value>> {
     app.database(|db| {
-        let received: i64 = db
+        let (received, registered): (i64, i64) = db
             .query_row(
-                "SELECT COUNT(*) FROM games, json_each(games.data, '$.players') AS player
-                 WHERE json_extract(player.value, '$.received') = 1",
+                "SELECT
+                    (SELECT COUNT(*) FROM games, json_each(games.data, '$.players') AS player
+                     WHERE json_extract(player.value, '$.received') = 1),
+                    (SELECT COUNT(*) FROM account_profiles)",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(ApiError::internal)?;
-        Ok(Json(json!({"received_gifts": received})))
+        Ok(Json(
+            json!({"received_gifts": received, "registered_santas": registered}),
+        ))
     })
     .await
 }
@@ -949,7 +953,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch(GAME_SCHEMA)?;
     db.execute_batch(game_links::SCHEMA)?;
     game_links::backfill(&mut db).map_err(|error| std::io::Error::other(error.1))?;
-    db.execute_batch(account::SCHEMA)?;
+    account::initialize(&mut db)?;
     db.execute_batch(mail::SCHEMA)?;
     db.execute_batch(avatar::SCHEMA)?;
     chat_mail::initialize(&mut db)?;

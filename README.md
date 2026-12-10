@@ -17,7 +17,7 @@ cargo run --locked
 | `BIND_ADDR` | Адрес и порт приложения | `127.0.0.1:8080` |
 | `DATABASE_PATH` | Путь к файлу SQLite | `data/santasec.sqlite3` |
 | `PUBLIC_DIR` | Каталог интерфейса | `public` |
-| `PUBLIC_URL` | Базовый адрес для ссылок в письмах | `http://127.0.0.1:8080/` |
+| `PUBLIC_URL` | Базовый адрес для ссылок в письмах | `http://127.0.0.1:8080/` через Cargo, `https://santasec.ru/` в Docker |
 | `SMTP_HOST` | SMTP-сервер | `mail.netangels.ru` |
 | `SMTP_PORT` | SMTP-порт | `465` для `implicit`, `587` для `starttls` |
 | `SMTP_TLS` | Режим TLS | `starttls` для NetAngels на порту 587 |
@@ -35,7 +35,9 @@ docker run -d --name santasec --restart unless-stopped \
   santasec:local
 ```
 
-Для внешнего доступа направьте HTTPS-прокси на `127.0.0.1:8080` и укажите внешний адрес в `PUBLIC_URL` в файле `.env`. Параметры SMTP передаются контейнеру при запуске. SQLite хранится в томе `santasec-data`, который нужно подключать при обновлении контейнера. Docker проверяет готовность приложения через `/healthz`.
+Для внешнего доступа направьте HTTPS-прокси на `127.0.0.1:8080`. Образ задаёт `PUBLIC_URL=https://santasec.ru/`. Значение `PUBLIC_URL` из файла `.env` переопределяет этот адрес при запуске с `--env-file`. Если в этом файле остался адрес `127.0.0.1`, замените его публичным HTTPS-адресом и пересоздайте контейнер с тем же томом `santasec-data`. Текущее значение можно проверить командой `docker exec santasec printenv PUBLIC_URL`.
+
+Параметры SMTP передаются контейнеру при запуске. SQLite хранится в томе `santasec-data`, который нужно подключать при обновлении контейнера. Docker проверяет готовность приложения через `/healthz`. Для локального запуска в Docker задайте `PUBLIC_URL=http://127.0.0.1:8080/`.
 
 Для поисковых систем основным адресом сайта задан `https://santasec.ru/`. При переносе на другой домен обновите абсолютные адреса в `public/index.html`, `public/robots.txt` и `public/sitemap.xml`.
 

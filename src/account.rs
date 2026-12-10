@@ -41,6 +41,19 @@ pub const SCHEMA: &str = "
     );
 ";
 
+pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO account_profiles (email, name, avatar)
+         SELECT email, '', '' FROM account_sessions
+         UNION
+         SELECT email, '', '' FROM account_links WHERE invitation = 0",
+        [],
+    )?;
+    tx.commit()
+}
+
 pub fn code_key() -> hmac::Key {
     let mut secret = [0; 32];
     SystemRandom::new()
@@ -308,6 +321,11 @@ pub async fn verify(
             let email = verify_code(&tx, &key, input, now)?;
             let session = if let Some(email) = email {
                 let raw = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                tx.execute(
+                    "INSERT OR IGNORE INTO account_profiles (email, name, avatar) VALUES (?1, '', '')",
+                    [&email],
+                )
+                .map_err(ApiError::internal)?;
                 tx.execute("DELETE FROM account_sessions WHERE expires <= ?1", [now])
                     .map_err(ApiError::internal)?;
                 if let Some(old) = old_token {
@@ -606,6 +624,8 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(user["email"], email);
+        let Json(stats) = crate::stats(State(app.clone())).await.unwrap();
+        assert_eq!(stats["registered_santas"], 1);
         let cookie = cookie[header::SET_COOKIE].to_str().unwrap();
         assert!(cookie.contains("HttpOnly; SameSite=Lax"));
         assert_eq!(
@@ -770,10 +790,40 @@ mod tests {
         let _ = logout(State(app.clone()), headers.clone(), Json(json!({})))
             .await
             .unwrap();
+        let Json(stats) = crate::stats(State(app.clone())).await.unwrap();
+        assert_eq!(stats["registered_santas"], 1);
         assert_eq!(
             games(State(app), headers).await.unwrap_err().0,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[test]
+    fn existing_verified_accounts_are_counted_once() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(GAME_SCHEMA).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO games VALUES ('game', '{}');
+             INSERT INTO links VALUES ('owner', 'game'), ('invitation', 'game');
+             INSERT INTO account_sessions VALUES
+                (x'00', 'session@example.test', 0), (x'01', 'session@example.test', 1);
+             INSERT INTO account_profiles VALUES ('owner@example.test', 'Катя', 'fox');
+             INSERT INTO account_links VALUES
+                ('owner@example.test', 'owner', 0, 0), ('invitee@example.test', 'invitation', 1, 0);
+             INSERT INTO links VALUES ('player', 'game');
+             INSERT INTO account_links VALUES ('player@example.test', 'player', 0, 0);",
+        )
+        .unwrap();
+        initialize(&mut db).unwrap();
+        initialize(&mut db).unwrap();
+        let count: u32 = db
+            .query_row("SELECT COUNT(*) FROM account_profiles", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(profile(&db, "owner@example.test").unwrap().0, "Катя");
     }
 
     #[test]
