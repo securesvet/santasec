@@ -67,7 +67,7 @@ html[data-motion] .btn:is(:hover, :active) { transform: none; }
 .btn-secondary { background: var(--paper); border-color: var(--line-strong); }
 .btn-secondary:hover, .btn-quiet:hover { background: var(--p-surface); border-color: var(--line-strong); }
 :is(.topbar, .hero) .btn-secondary { color: var(--ivory); background: #11221ed9; border-color: #edcc9a91; }
-:is(.topbar, .hero) .btn-secondary:hover { background: #263a2e; border-color: var(--gold); }
+:is(.topbar, .hero) .btn-secondary:hover { background-color: #263a2e; border-color: var(--gold); }
 .btn-quiet { border-color: var(--line); min-height: 44px; padding: 9px 16px; }
 .btn-danger { color: #87282e; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -137,6 +137,15 @@ html[data-motion] .btn:is(:hover, :active) { transform: none; }
 .button-garland > :nth-child(6) { --x: 56%; --y: 100%; --angle: 16deg; --bulb: #ffd98b; }
 .button-garland > :nth-child(7) { --x: 24%; --y: 100%; --angle: -15deg; --bulb: #c9e78c; }
 .button-garland > :nth-child(8) { --x: 0%; --y: 58%; --angle: 69deg; --bulb: #f88764; }
+.hero .btn-with-ornaments {
+  --spruce-tint: #123722db;
+  background-color: #153824;
+  background-image: linear-gradient(90deg, #10382075, var(--spruce-tint) 78%), url('/assets/envelope-small.webp');
+  background-position: left top;
+  background-size: 100% 100%, auto 650%;
+  background-repeat: no-repeat;
+}
+.hero .btn-with-ornaments:hover { --spruce-tint: #1b482ed1; }
 .button-ornaments { position: absolute; inset: 100% 0 auto; pointer-events: none; }
 .button-ornaments > span {
   position: absolute;
