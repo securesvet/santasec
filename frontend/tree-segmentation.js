@@ -101,14 +101,13 @@ function maskFocus(alpha) {
 }
 
 function preview(photo, mask) {
-  const scale = 480 / Math.max(photo.naturalWidth, photo.naturalHeight);
-  const width = Math.max(1, Math.round(photo.naturalWidth * scale));
-  const height = Math.max(1, Math.round(photo.naturalHeight * scale));
+  const width = photo.naturalWidth;
+  const height = photo.naturalHeight;
   const context = canvas(width, height);
   context.drawImage(photo, 0, 0, width, height);
   context.globalCompositeOperation = 'destination-in';
   context.drawImage(mask, 0, 0, width, height);
-  return context.canvas.toDataURL('image/png');
+  return context.canvas.toDataURL('image/webp', .94);
 }
 
 async function inferMask(model, photo, crop) {
@@ -142,5 +141,5 @@ export async function segmentTree(url, crop) {
     bytes += String.fromCharCode(...alpha.subarray(start, start + 8192));
   }
   const mask = alphaCanvas(alpha);
-  return { mask: btoa(bytes), focus, maskUrl: mask.toDataURL(), preview: preview(photo, mask) };
+  return { mask: btoa(bytes), focus, preview: preview(photo, mask) };
 }

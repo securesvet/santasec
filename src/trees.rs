@@ -1,4 +1,6 @@
-use crate::{ApiError, ApiResult, App, account, chat_mail, mail::Notice, notifications};
+use crate::{
+    ApiError, ApiResult, App, account, chat_mail, mail::Notice, notifications, tree_image,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -37,6 +39,10 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS tree_home_choice (
         slot INTEGER PRIMARY KEY CHECK(slot = 1),
         photo_id TEXT NOT NULL REFERENCES tree_photos(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS tree_foregrounds (
+        photo_id TEXT PRIMARY KEY REFERENCES tree_photos(id) ON DELETE CASCADE,
+        webp BLOB NOT NULL
     );
 ";
 
@@ -395,6 +401,56 @@ pub async fn mask(State(app): State<App>, Path(id): Path<Uuid>) -> ApiResult<imp
     Ok(([(header::CONTENT_TYPE, "image/png")], png))
 }
 
+enum Foreground {
+    Cached(Vec<u8>),
+    FromMask { jpeg: Vec<u8>, mask: Vec<u8> },
+}
+
+pub async fn foreground(
+    State(app): State<App>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let id = id.to_string();
+    let key = id.clone();
+    let source = app.database(move |db| {
+        let cached = db.query_row(
+            "SELECT f.webp FROM tree_foregrounds f JOIN tree_photos p ON p.id = f.photo_id
+             WHERE p.id = ?1 AND p.status = 'approved'",
+            [&key],
+            |row| row.get(0),
+        ).optional().map_err(ApiError::internal)?;
+        if let Some(webp) = cached {
+            return Ok(Foreground::Cached(webp));
+        }
+        db.query_row(
+            "SELECT jpeg, mask FROM tree_photos WHERE id = ?1 AND status = 'approved' AND mask IS NOT NULL",
+            [&key],
+            |row| Ok(Foreground::FromMask { jpeg: row.get(0)?, mask: row.get(1)? }),
+        ).optional().map_err(ApiError::internal)?.ok_or_else(missing)
+    }).await?;
+    let webp = match source {
+        Foreground::Cached(webp) => webp,
+        Foreground::FromMask { jpeg, mask } => {
+            let (webp, mask) = tokio::task::spawn_blocking(move || {
+                tree_image::from_stored_mask(&jpeg, &mask).map(|webp| (webp, mask))
+            })
+            .await
+            .map_err(ApiError::internal)??;
+            app.database(move |db| {
+                let inserted = db.execute(
+                    "INSERT INTO tree_foregrounds(photo_id, webp)
+                     SELECT id, ?2 FROM tree_photos WHERE id = ?1 AND status = 'approved' AND mask = ?3
+                     ON CONFLICT(photo_id) DO UPDATE SET webp = excluded.webp",
+                    params![id, webp, mask],
+                ).map_err(ApiError::internal)?;
+                if inserted == 0 { return Err(missing()); }
+                Ok(webp)
+            }).await?
+        }
+    };
+    Ok(([(header::CONTENT_TYPE, "image/webp")], webp))
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Like {
     liked: bool,
@@ -485,6 +541,12 @@ fn prepare_mask(encoded: &str) -> ApiResult<(Vec<u8>, f32)> {
     Ok((png, x_sum as f32 / count as f32 / MASK_EDGE as f32))
 }
 
+fn clear_foreground(db: &Connection, id: &str) -> ApiResult<()> {
+    db.execute("DELETE FROM tree_foregrounds WHERE photo_id = ?1", [id])
+        .map_err(ApiError::internal)?;
+    Ok(())
+}
+
 async fn decode_mask(mask: Option<String>) -> ApiResult<Option<(Vec<u8>, f32)>> {
     match mask {
         Some(mask) => tokio::task::spawn_blocking(move || prepare_mask(&mask))
@@ -522,6 +584,7 @@ pub async fn update_home(
                     params![id, png, focus],
                 )
                 .map_err(ApiError::internal)?;
+                clear_foreground(&tx, &id)?;
                 photo.focus = Some(focus);
             }
             tx.execute(
@@ -576,6 +639,7 @@ pub async fn review(
                     "Статус фотографии уже изменился. Обновите список.",
                 )
             })?;
+        clear_foreground(&tx, &id)?;
         if !approved {
             tx.execute(
                 "DELETE FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1",

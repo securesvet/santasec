@@ -6,6 +6,7 @@ mod game_links;
 mod mail;
 mod model;
 mod notifications;
+mod tree_image;
 mod trees;
 
 use axum::{
@@ -1025,6 +1026,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/trees/featured", get(trees::featured))
         .route("/api/trees/{id}/photo", get(trees::photo))
         .route("/api/trees/{id}/mask", get(trees::mask))
+        .route("/api/trees/{id}/foreground", get(trees::foreground))
         .route("/api/trees/{id}/like", post(trees::like))
         .route(
             "/api/trees/{id}/home",

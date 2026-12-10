@@ -66,12 +66,29 @@ html[data-motion] .btn:is(:hover, :active) { transform: none; }
 .btn-quiet { border-color: var(--line); min-height: 44px; padding: 9px 16px; }
 .btn-danger { color: #87282e; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.hero { position: relative; isolation: isolate; overflow: clip; min-height: 100svh; display: grid; padding: calc(var(--bar) + 32px) 0 clamp(36px, 6vh, 64px); background: var(--night); color: var(--ivory); }
+.hero {
+  --scene-shade: linear-gradient(90deg, #0c1715a8, #0c171567 30%, #0c171514 60%, transparent 85%), linear-gradient(0deg, #0b1714ba, transparent 27%);
+  position: relative; isolation: isolate; overflow: clip; min-height: 100svh; display: grid;
+  padding: calc(var(--bar) + 32px) 0 clamp(36px, 6vh, 64px); background: var(--night); color: var(--ivory);
+}
 .hero-scene,.hero::after { position: absolute; inset: 0; }
 .hero-scene { z-index: 0; }
 .hero > .wrap { position: relative; z-index: 3; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 24px; align-items: center; }
-.hero-scene img { width: 100%; height: 100%; object-fit: cover; }
-.hero::after { content: ""; z-index: 1; background: linear-gradient(90deg, #0c1715a8, #0c171567 30%, #0c171514 60%, transparent 85%), linear-gradient(0deg, #0b1714ba, transparent 27%); }
+.hero-scene img, .hero-tree-foreground img {
+  width: 100%; height: 100%; object-fit: cover; object-position: var(--hero-image-position, 50% 50%);
+}
+.hero::after { content: ""; z-index: 1; background: var(--scene-shade); pointer-events: none; }
+.hero-tree-foreground { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.hero-tree-foreground::after {
+  content: ""; position: absolute; inset: 0; background: var(--scene-shade);
+  mask: var(--foreground-image) var(--hero-image-position, 50% 50%) / cover no-repeat;
+}
+.hero[data-tree-depth] > .wrap { z-index: auto; }
+.hero[data-tree-depth]::before { z-index: 5; }
+.hero[data-tree-depth] [data-countdown-days] { position: relative; z-index: 3; }
+.hero[data-tree-depth] :is(.hero-wordmark, .hero-actions, .hero-metrics, .hero-countdown-label, [data-countdown-unit]) {
+  position: relative; z-index: 6;
+}
 .hero-text {
   grid-column: 4 / span 6;
   min-width: 0;
@@ -109,6 +126,8 @@ h1, h2 { font-family: var(--font-display); font-weight: var(--display-weight); l
 body.in-app .app-snow { display: block; opacity: .88; }
 .hero-countdown {
   grid-row: 1;
+  position: relative;
+  left: var(--countdown-shift, 0px);
   font: 400 clamp(7.5rem, 17.5vw, 18.5rem)/.9 var(--font-holiday);
 }
 .hero-countdown-label {
@@ -130,13 +149,6 @@ body.in-app .app-snow { display: block; opacity: .88; }
 }
 .hero-countdown[data-three-digits] [data-countdown-days] { font-size: .66em; }
 .hero-countdown-value [data-countdown-unit] { font-size: var(--countdown-unit-size, .28em); line-height: 1.08; }
-.hero-countdown-value [data-depth] {
-  mask-image: linear-gradient(black, black), var(--tree-mask);
-  mask-size: 100% 100%, var(--tree-mask-size);
-  mask-position: 0 0, var(--tree-mask-position);
-  mask-repeat: no-repeat;
-  mask-composite: exclude;
-}
 .section h2, .close-content h2, .page-head h1 {
   font-family: var(--font-holiday);
   letter-spacing: 0;
@@ -274,10 +286,9 @@ select { appearance: none; padding-right: 30px; background: linear-gradient(45de
   .hero-santas-photo { order: -1; }
   .hero-countdown { grid-row: 2; font-size: clamp(3.75rem, 20vw, 7.5rem); }
   .hero-countdown-value { --countdown-unit-size: .48em; }
-  .hero-countdown-value [data-depth] { mask-image: none; }
   .hero-scene { top: var(--bar); bottom: auto; height: calc(74% - var(--bar)); mask-image: linear-gradient(#000 59%, transparent); }
-  .hero-scene img { object-position: 44% 0%; }
-  .hero::after { background: linear-gradient(0deg, #0b1714ad 8%, #0b17145c 33%, transparent 66%); }
+  .hero-scene img { object-position: var(--hero-image-position, 44% 0%); }
+  .hero { --scene-shade: linear-gradient(0deg, #0b1714ad 8%, #0b17145c 33%, transparent 66%); }
   .hero-wordmark {
     place-self: end center;
     width: clamp(150px, 52vw, 216px);

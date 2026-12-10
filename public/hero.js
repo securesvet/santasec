@@ -37,93 +37,179 @@ function showCountdown(countdown) {
   });
 }
 
+const sampleSide = 96;
+const compactHero = '(max-width: 720px), (max-width: 1120px) and (orientation: portrait)';
+
+function foregroundAlpha(image) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = sampleSide;
+  const context = canvas.getContext('2d');
+  context.drawImage(image, 0, 0, sampleSide, sampleSide);
+  return context.getImageData(0, 0, sampleSide, sampleSide).data;
+}
+
+function treeCoverage(alpha, scene, text, from, to) {
+  const top = Math.max(0, Math.floor((text.top + text.height * from - scene.top) * sampleSide / scene.height));
+  const bottom = Math.min(sampleSide, Math.ceil((text.top + text.height * to - scene.top) * sampleSide / scene.height));
+  if (bottom <= top) return () => 0;
+
+  const sums = new Float32Array(sampleSide + 1);
+  for (let x = 0; x < sampleSide; x++) {
+    let opacity = 0;
+    for (let y = top; y < bottom; y++) opacity += alpha[(y * sampleSide + x) * 4 + 3];
+    sums[x + 1] = sums[x] + opacity / (255 * (bottom - top));
+  }
+
+  function integral(screenX) {
+    const x = Math.max(0, Math.min(sampleSide, (screenX - scene.left) * sampleSide / scene.width));
+    const i = Math.floor(x);
+    return sums[i] + (i < sampleSide ? (x - i) * (sums[i + 1] - sums[i]) : 0);
+  }
+
+  return (left, width) => (integral(left + width) - integral(left)) * scene.width / (sampleSide * width);
+}
+
+function placeNumber(alpha, scene, heading, anchor, min, max, movable) {
+  const coverage = treeCoverage(alpha, scene, heading, .16, .86);
+  const edges = [[.16, .39], [.39, .62], [.62, .86]]
+    .map(([from, to]) => treeCoverage(alpha, scene, heading, from, to));
+  const width = heading.width;
+  let best = null;
+  let bestScore = Infinity;
+
+  function consider(left) {
+    const overlap = coverage(left, width);
+    // Keep the middle of the glyphs clear and allow branches at the outer edges.
+    if (overlap < .012 || overlap > .15) return;
+    if (edges.some(band => band(left + width * .22, width * .56) > .035)) return;
+    const score = Math.abs(overlap - .065) + Math.abs(left - anchor) / (max - min + width) * .24;
+    if (score < bestScore) {
+      best = left;
+      bestScore = score;
+    }
+  }
+
+  consider(anchor);
+  if (movable) {
+    for (let left = min; left < max; left += Math.max(2, Math.min(5, width * .02))) consider(left);
+    consider(max);
+  }
+  return best;
+}
+
 function enableTreeDepth(hero) {
-  if (!CSS.supports('mask-composite', 'exclude')) return;
   const photo = hero.querySelector('.hero-scene img');
-  const title = hero.querySelector('[data-hero-depth]');
+  const foreground = hero.querySelector('.hero-tree-foreground');
+  const number = hero.querySelector('[data-countdown-days]');
   const countdown = hero.querySelector('[data-new-year]');
+  const compact = matchMedia(compactHero);
+  let alpha;
+  let focus;
 
-  function alignMask() {
+  function align() {
     const frame = photo.getBoundingClientRect();
-    let heading = title.getBoundingClientRect();
-    if (!photo.naturalWidth || !frame.width || !heading.width) return;
-    if (hero.hasAttribute('data-featured-tree') && !photo.dataset.treeMask) return;
+    const heading = number.getBoundingClientRect();
+    if (!photo.naturalWidth || !frame.width || !frame.height) return;
 
+    const featured = hero.hasAttribute('data-featured-tree');
     const scale = Math.max(frame.width / photo.naturalWidth, frame.height / photo.naturalHeight);
     const width = photo.naturalWidth * scale;
     const height = photo.naturalHeight * scale;
-    const focus = Number(photo.dataset.treeFocus);
-    if (Number.isFinite(focus)) {
-      const mobile = matchMedia('(max-width: 720px), (max-width: 1120px) and (orientation: portrait)').matches;
-      const excess = width - frame.width;
-      const position = excess > 1 ? (focus * width - frame.width * (mobile ? .58 : .60)) / excess : .5;
-      const x = Math.max(0, Math.min(1, position));
-      photo.style.objectPosition = `${x * 100}% 50%`;
-      const treeCenter = frame.left - excess * x + focus * width;
-      const oldShift = parseFloat(countdown.style.getPropertyValue('--featured-countdown-shift')) || 0;
-      const anchor = Math.max(frame.left + 18, Math.min(frame.right - heading.width - 18, treeCenter - heading.width * .79));
-      countdown.style.setProperty('--featured-countdown-shift', `${anchor - heading.left + oldShift}px`);
-      heading = title.getBoundingClientRect();
+    const positionable = featured && Number.isFinite(focus);
+    hero.style.removeProperty('--hero-image-position');
+    const [defaultX, defaultY] = getComputedStyle(photo).objectPosition.split(' ').map(value => parseFloat(value) / 100);
+    const excess = width - frame.width;
+    const centers = compact.matches
+      ? [.58, .70, .80, .90, .98, .44, .34, .20, .08]
+      : [.60, .70, .80, .44, .34];
+    const positions = positionable && excess > 1
+      ? centers.map(center => Math.max(0, Math.min(1, (focus * width - frame.width * center) / excess)))
+      : [positionable ? .5 : defaultX];
+    const y = positionable ? .5 : defaultY;
+    let position = positions[0];
+    let left = null;
+    const previousShift = parseFloat(countdown.style.getPropertyValue('--countdown-shift')) || 0;
+    const anchor = heading.left - previousShift;
+    if (alpha && heading.width && heading.height && (featured || !compact.matches)) {
+      const minimum = frame.left + 18;
+      const maximum = frame.right - Math.max(countdown.offsetWidth, heading.width) - 18;
+      if (maximum >= minimum) {
+        for (const x of new Set(positions)) {
+          const scene = {
+            left: frame.left - excess * x,
+            top: frame.top + (frame.height - height) * y,
+            width,
+            height,
+          };
+          left = placeNumber(alpha, scene, heading, anchor, minimum, maximum, featured);
+          if (left !== null) {
+            position = x;
+            break;
+          }
+        }
+      }
     }
-    const [x, y] = getComputedStyle(photo).objectPosition.split(' ').map(value => parseFloat(value) / 100);
-    const left = frame.left + (frame.width - width) * x - heading.left;
-    const top = frame.top + (frame.height - height) * y - heading.top;
-    const mask = photo.dataset.treeMask || (photo.currentSrc.endsWith('-mobile.webp')
-      ? '/assets/yekaterinburg-tree-mask-mobile.png' : '/assets/yekaterinburg-tree-mask.png');
 
-    // Match object-fit: cover so that each masked branch stays on the photograph.
-    title.style.setProperty('--tree-mask', `url('${mask}')`);
-    title.style.setProperty('--tree-mask-size', `${width}px ${height}px`);
-    title.style.setProperty('--tree-mask-position', `${left}px ${top}px`);
-    title.dataset.depth = '';
+    if (positionable) hero.style.setProperty('--hero-image-position', `${position * 100}% 50%`);
+    countdown.style.setProperty('--countdown-shift', `${left === null ? 0 : left - anchor}px`);
+    foreground.hidden = left === null;
+    hero.toggleAttribute('data-tree-depth', left !== null);
   }
 
-  const observer = new ResizeObserver(alignMask);
+  const observer = new ResizeObserver(align);
   observer.observe(photo);
-  observer.observe(title);
-  photo.addEventListener('load', alignMask);
-  window.addEventListener('resize', alignMask, { passive: true });
-  alignMask();
-  return alignMask;
+  observer.observe(number);
+  photo.addEventListener('load', align);
+  window.addEventListener('resize', align, { passive: true });
+
+  return (image, newFocus) => {
+    focus = newFocus;
+    alpha = image ? foregroundAlpha(image) : null;
+    if (image) {
+      image.alt = '';
+      foreground.replaceChildren(image);
+      foreground.style.setProperty('--foreground-image', `url("${image.src}")`);
+    } else {
+      foreground.replaceChildren();
+      foreground.style.removeProperty('--foreground-image');
+    }
+    align();
+  };
 }
 
-async function showFeaturedTree(hero, tree, alignMask, isCurrent) {
+async function loadImage(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  return image;
+}
+
+async function showFeaturedTree(hero, tree, setForeground, isCurrent) {
   if (!tree || !/^[0-9a-f-]{36}$/.test(tree.id)) return false;
   const base = '/api/trees/' + tree.id;
   const picture = hero.querySelector('.hero-scene');
-  const old = picture.querySelector('img');
-  const photo = new Image();
-  photo.src = base + '/photo';
-  const hasMask = Number.isFinite(tree.focus);
-  const maskUrl = hasMask ? tree.maskUrl || base + '/mask' : '';
-  const mask = new Image();
-  if (maskUrl) mask.src = maskUrl;
-  await Promise.all([photo.decode(), maskUrl ? mask.decode() : null]);
+  const background = picture.querySelector('img');
+  const foregroundUrl = Number.isFinite(tree.focus) ? tree.foregroundUrl || base + '/foreground' : null;
+  const [photo, foreground] = await Promise.all([
+    loadImage(base + '/photo'),
+    foregroundUrl ? loadImage(foregroundUrl) : null,
+  ]);
   if (!isCurrent()) return false;
   const country = new Intl.DisplayNames(['ru'], { type: 'region' }).of(tree.country);
   const place = tree.city + ', ' + country;
-  if (hasMask) {
-    old.dataset.treeMask = maskUrl;
-    old.dataset.treeFocus = tree.focus;
-  } else {
-    delete old.dataset.treeMask;
-    delete old.dataset.treeFocus;
-    old.style.removeProperty('object-position');
-    hero.querySelector('[data-hero-depth]').removeAttribute('data-depth');
-    hero.querySelector('[data-new-year]').style.removeProperty('--featured-countdown-shift');
-  }
-  old.width = photo.naturalWidth;
-  old.height = photo.naturalHeight;
-  old.alt = 'Новогодняя ёлка из витрины · ' + place;
+  setForeground(null);
+  background.width = photo.naturalWidth;
+  background.height = photo.naturalHeight;
+  background.alt = 'Новогодняя ёлка из витрины · ' + place;
   hero.dataset.featuredTree = '';
-  old.src = photo.src;
+  background.src = photo.src;
   picture.querySelector('source')?.remove();
   const credit = hero.querySelector('[data-hero-tree-credit]');
   credit.textContent = place;
   credit.hidden = false;
-  await old.decode();
+  await background.decode();
   if (!isCurrent()) return false;
-  alignMask?.();
+  setForeground(foreground, tree.focus);
   return true;
 }
 
@@ -136,7 +222,7 @@ async function loadFeaturedTree(showTree) {
     const response = await fetch('/api/trees/featured' + query);
     if (!response.ok) return;
     const tree = await response.json();
-    if (!await showTree(tree)) return;
+    if (!tree || !await showTree(tree)) return;
     try { sessionStorage.setItem('santasec-featured-tree', tree.id); }
     catch { /* The selected image remains visible. */ }
   } catch {
@@ -146,12 +232,24 @@ async function loadFeaturedTree(showTree) {
 
 export function startHero(hero) {
   showCountdown(hero.querySelector('[data-new-year]'));
-  const alignMask = enableTreeDepth(hero);
+  const setForeground = enableTreeDepth(hero);
   let version = 0;
   const showTree = tree => {
     const current = ++version;
-    return showFeaturedTree(hero, tree, alignMask, () => current === version);
+    return showFeaturedTree(hero, tree, setForeground, () => current === version);
   };
-  if (location.pathname === '/' && !location.hash.startsWith('#/')) loadFeaturedTree(showTree);
+  if (location.pathname === '/' && !location.hash.startsWith('#/')) {
+    const compact = matchMedia(compactHero);
+    function loadDefaultForeground() {
+      if (compact.matches || hero.hasAttribute('data-featured-tree')) return;
+      compact.removeEventListener('change', loadDefaultForeground);
+      loadImage('/assets/yekaterinburg-tree-foreground.webp').then(image => {
+        if (!hero.hasAttribute('data-featured-tree')) setForeground(image);
+      }).catch(() => undefined);
+    }
+    compact.addEventListener('change', loadDefaultForeground);
+    loadDefaultForeground();
+    loadFeaturedTree(showTree);
+  }
   return showTree;
 }

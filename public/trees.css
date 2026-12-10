@@ -84,20 +84,11 @@
 .tree-crop-photo:focus-visible .tree-crop-cursor { visibility: visible; }
 .tree-crop-point { background: #922f33bf; }
 .hero[data-featured-tree] .hero-scene { inset: 0; height: auto; mask-image: none; }
-.hero[data-featured-tree]::after {
-  background: linear-gradient(90deg, #0b171497, #0b171441 65%), linear-gradient(0deg, #0b1714ce, transparent 62%);
+.hero[data-featured-tree] {
+  --scene-shade: linear-gradient(90deg, #0b171497, #0b171441 65%), linear-gradient(0deg, #0b1714ce, transparent 62%);
 }
 .hero[data-featured-tree] .hero-countdown {
-  position: relative;
-  left: var(--featured-countdown-shift, 0px);
   text-shadow: 0 1px 18px #0b171484;
-}
-.hero[data-featured-tree] .hero-countdown-value [data-depth] {
-  mask-image: linear-gradient(black, black), var(--tree-mask), linear-gradient(90deg, #0000 62%, #000 90%);
-  mask-size: 100% 100%, var(--tree-mask-size), 100% 100%;
-  mask-position: 0 0, var(--tree-mask-position), 0 0;
-  mask-repeat: no-repeat;
-  mask-composite: exclude, intersect;
 }
 .hero-tree-credit {
   display: flex;

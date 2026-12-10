@@ -452,7 +452,7 @@ function HomePhoto() {
   const [hint, setHint] = createSignal('');
   const [error, setError] = createSignal('');
   const busy = () => preparing() || saving();
-  const preview = () => draft() ? { ...photo(), focus: draft().focus, maskUrl: draft().maskUrl } : photo();
+  const preview = () => draft() ? { ...photo(), focus: draft().focus, foregroundUrl: draft().preview } : photo();
 
   async function prepare(crop) {
     setCropping(false);
