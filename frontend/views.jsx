@@ -621,7 +621,11 @@ function ChatPortrait(props) {
 function Messages(props) {
   return <Switch>
     <Match when={props.messages.error}>{props.messages.error}</Match>
-    <Match when={!props.messages.items}><Empty>Загружаем сообщения…</Empty></Match>
+    <Match when={!props.messages.items}>
+      <div class="chat-skeleton" role="status" aria-label="Загружаются сообщения">
+        <span class="skeleton"></span><span class="skeleton"></span><span class="skeleton"></span>
+      </div>
+    </Match>
     <Match when={!props.messages.items.length}><Empty>Сообщений пока нет.</Empty></Match>
     <Match when={true}><Index each={props.messages.items}>{message => {
       const face = () => message().mine ? props.mine : props.contact;
@@ -673,6 +677,12 @@ function Chat(props) {
 }
 
 const pages = {
+  loading: () => <div class="page-skeleton single stack" role="status" aria-label="Страница загружается">
+    <div class="page-skeleton-heading" aria-hidden="true"><span class="skeleton"></span><span class="skeleton"></span></div>
+    <div class="panel stack" aria-hidden="true">
+      <span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line"></span><span class="skeleton skeleton-line"></span>
+    </div>
+  </div>,
   status: props => <><PageHeading {...props.state.status}/>
     <Show when={props.state.status.href}><div class="single"><Link href={props.state.status.href}>{props.state.status.action}</Link></div></Show>
   </>,
@@ -694,7 +704,9 @@ export function Screen(props) {
 }
 
 export function AccountControls(props) {
+  const pending = () => props.account === undefined;
   return <>
+    <span class="profile-placeholder" role="status" aria-label="Проверяем вход в аккаунт" hidden={!pending()}><span class="skeleton"></span></span>
     <details class="notification-menu" hidden={!props.account?.email}>
       <summary aria-label={props.alerts.unread ? 'Уведомления · непрочитанных ' + props.alerts.unread : 'Уведомления'}>
         <span class="notification-bell" aria-hidden="true"><span></span></span>
@@ -713,11 +725,11 @@ export function AccountControls(props) {
         <a class="notification-settings" href="/settings">Настройки уведомлений</a>
       </div>
     </details>
-    <details class="profile-menu" classList={{ 'is-signed-in': Boolean(props.account?.email) }}>
+    <details class="profile-menu" hidden={pending()} classList={{ 'is-signed-in': Boolean(props.account?.email) }}>
       <summary aria-label={props.account?.email ? 'Меню профиля' : undefined}>
         <span id="nav-portrait" hidden={!props.account?.email}><Show when={props.account?.email}>
           <Portrait avatar={props.account.avatar} name={fullName(props.account)} />
-        </Show></span><span class="profile-toggle-label">{props.account?.email ? 'Профиль' : 'Войти'}</span>
+        </Show></span><span class="profile-toggle-label">{pending() ? '' : props.account?.email ? 'Профиль' : 'Войти'}</span>
       </summary>
       <nav id="profile-links" aria-label="Аккаунт">
         <a href={props.account?.email ? '/profile' : '/login'}>{props.account?.email ? 'Мой профиль' : 'Войти'}</a>

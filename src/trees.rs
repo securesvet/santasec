@@ -324,39 +324,28 @@ fn render_gallery(template: &str, page: &PhotoPage) -> ApiResult<String> {
         .map_err(ApiError::internal)?
         .replace('<', "\\u003c");
     let mut gallery = String::from(
-        r#"<main id="app" class="app wrap" tabindex="-1">
-        <header class="page-head wide">
-          <a class="crumb" href="/">На главную</a>
-          <h1>Витрина ёлок</h1>
-          <p class="lede">Фотографии новогодних ёлок от участников «Тайного Санты».</p>
-          <nav class="actions tree-toolbar" aria-label="Витрина ёлок">
-            <a class="btn btn-primary" href="/trees/upload">Добавить свою ёлку</a>
-          </nav>
-        </header>"#,
+        r#"<main id="app" class="app wrap tree-gallery-page" tabindex="-1">
+        <h1 class="visually-hidden">Витрина ёлок</h1>"#,
     );
     if page.items.is_empty() {
-        gallery.push_str(
-            r#"<p class="tree-empty">Здесь появятся ёлки, которые прошли модерацию.</p>"#,
-        );
+        gallery.push_str(r#"<p class="tree-empty">Фотографий пока нет.</p>"#);
     } else {
-        gallery.push_str(r#"<div class="tree-grid">"#);
+        gallery.push_str(r#"<div class="tree-masonry">"#);
         for item in &page.items {
             let city = escape_html(&item.city);
             let id = escape_html(&item.id);
             write!(gallery,
-                r#"<article class="tree-photo-card">
-                     <a class="tree-photo-link" href="/api/trees/{id}/photo">
+                r#"<a class="tree-photo-link" href="/api/trees/{id}/photo">
                        <img src="/api/trees/{id}/photo" alt="Новогодняя ёлка · {city}" width="{}" height="{}" loading="lazy" decoding="async">
-                     </a>
-                     <div class="tree-photo-caption"><h2>{city}</h2></div>
-                   </article>"#, item.width, item.height,
+                     </a>"#, item.width, item.height,
             ).map_err(ApiError::internal)?;
         }
         gallery.push_str("</div>");
     }
     write!(
         gallery,
-        r#"<script type="application/json" id="tree-gallery-data">{data}</script></main>"#
+        r#"<a class="tree-add" href="/trees/upload" title="Добавить свою ёлку" aria-label="Добавить свою ёлку"><span aria-hidden="true">+</span></a>
+        <script type="application/json" id="tree-gallery-data">{data}</script></main>"#
     )
     .map_err(ApiError::internal)?;
     let (header, landing) = body
@@ -804,6 +793,8 @@ mod tests {
         assert!(html.contains("Город &lt;район&gt; &amp; область"));
         assert!(!html.contains("<район>"));
         assert!(html.contains("id=\"tree-gallery-data\""));
+        assert!(html.contains(r#"<h1 class="visually-hidden">Витрина ёлок</h1>"#));
+        assert_eq!(html.matches("href=\"/trees/upload\"").count(), 1);
         assert!(!html.contains("id=\"hero-title\""));
     }
 

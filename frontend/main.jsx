@@ -15,11 +15,12 @@ const galleryPage = initialGallery ? JSON.parse(initialGallery.textContent) : nu
 const galleryTitle = document.title;
 const [screen, setScreen] = createSignal(galleryPage
   ? { name: 'trees', galleryPage, signIn: requireLogin }
-  : { name: 'status', status: { title: '' } });
+  : { name: 'loading' });
 const [chatView, setChatView] = createSignal({});
 const headerFields = ['email', 'name', 'avatar', 'tree_moderator'];
 const [headerAccount, setHeaderAccount] = createSignal(undefined, {
-  equals: (previous, next) => headerFields.every(field => previous?.[field] === next?.[field]),
+  equals: (previous, next) => (previous === undefined) === (next === undefined) &&
+    headerFields.every(field => previous?.[field] === next?.[field]),
 });
 const [alerts, setAlerts] = createSignal({ items: [], unread: 0 });
 const controls = document.querySelector('.topbar-account');
@@ -189,6 +190,7 @@ async function navigate(initial = false) {
   activeChat = '';
   revealing = false;
   app.inert = sameGame && !sameRole;
+  app.classList.toggle('tree-gallery-page', name === 'trees');
   if (!name) {
     onHome(location.hash, initial);
     try {
@@ -197,7 +199,9 @@ async function navigate(initial = false) {
         account = session;
         renderProfileMenu();
       }
-    } catch { /* The public home page remains available. */ }
+    } catch {
+      if (current === generation) setHeaderAccount(account ?? null);
+    }
     return;
   }
 
@@ -214,12 +218,11 @@ async function navigate(initial = false) {
 
   if (!sameGame) {
     if (!initial) app.focus({ preventScroll: true });
-    account = null;
     accountGames = [];
     loginChallenge = name === 'login' ? pendingLogin() : null;
     loginEmail = loginChallenge?.email || '';
     loginRetry = loginChallenge && { email: loginChallenge.email, until: loginChallenge.retryAt };
-    if (name !== 'trees' || !galleryPage) showStatus({ title: 'Загрузка…' });
+    if (name !== 'trees' || !galleryPage) setScreen({ name: 'loading' });
     try {
       const session = await accountRequest();
       if (generation !== current) return;
@@ -231,6 +234,7 @@ async function navigate(initial = false) {
       if (generation !== current) return;
     } catch (error) {
       if (generation === current) {
+        setHeaderAccount(account ?? null);
         if (name === 'trees' && galleryPage) render();
         else showStatus({title:'Не удалось загрузить аккаунт', lead:errorText(error),
           action:'Повторить', href:location.pathname + location.hash});
@@ -331,7 +335,7 @@ function render() {
 }
 
 function renderProfileMenu() {
-  setHeaderAccount(account);
+  if (account !== undefined) setHeaderAccount(account);
   if (alertsEmail !== account?.email) {
     alertsEmail = account?.email;
     notificationMenu.open = false;

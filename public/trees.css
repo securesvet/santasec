@@ -23,6 +23,44 @@
   max-height: 360px;
   object-fit: contain;
 }
+.app.tree-gallery-page {
+  width: min(1480px, calc(100% - clamp(24px, 5vw, 80px)));
+  max-width: none;
+  padding-top: calc(var(--bar) + clamp(24px, 3vw, 44px));
+  padding-bottom: 92px;
+}
+.tree-masonry { columns: 225px; column-gap: clamp(10px, 1.25vw, 18px); }
+.tree-masonry > :is(.tree-photo-link, .skeleton-photo) {
+  break-inside: avoid;
+  margin-bottom: clamp(10px, 1.25vw, 18px);
+  border-radius: var(--r);
+  overflow: clip;
+}
+.tree-masonry .tree-photo-link img { max-height: none; }
+.tree-gallery-end { min-height: 1px; }
+.skeleton-photo { aspect-ratio: 4 / 5; }
+.skeleton-photo:nth-child(3n + 2) { aspect-ratio: 1; }
+.skeleton-photo:nth-child(3n) { aspect-ratio: 5 / 7; }
+.skeleton-more { width: 128px; height: 44px; margin: 0 auto; }
+.tree-add {
+  position: fixed;
+  z-index: 6;
+  inset-inline-end: max(16px, env(safe-area-inset-right));
+  bottom: max(18px, calc(env(safe-area-inset-bottom) + 10px));
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border-radius: var(--r);
+  background: var(--accent);
+  color: var(--p-accent-ink);
+  box-shadow: 0 2px 8px #111f1a38;
+  font: 400 1.85rem/1 var(--font-body);
+}
+.tree-add:hover { background: #80252b; }
+@media (max-width: 560px) {
+  .tree-masonry { columns: 2; }
+}
 .tree-viewer {
   width: max-content;
   max-width: min(calc(100vw - 28px), 1260px);
@@ -31,10 +69,20 @@
   border: 1px solid #e8dfcd55;
   border-radius: var(--r);
   background: var(--night);
-  overflow: clip;
+  overflow: auto;
 }
 .tree-viewer::backdrop { background: #0c1715de; }
-.tree-viewer img { width: auto; height: auto; max-height: calc(100dvh - 30px); object-fit: contain; }
+.tree-viewer img { width: auto; height: auto; max-height: calc(100dvh - 120px); margin-inline: auto; object-fit: contain; }
+.tree-viewer-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.tree-viewer-info > p { flex: 1 1 10rem; overflow-wrap: anywhere; }
 .tree-viewer-close {
   position: absolute;
   top: 8px;
@@ -81,7 +129,7 @@ body:has(.tree-viewer[open]) { overflow: hidden; }
 }
 .tree-like span:first-child { font-size: 1.4rem; line-height: 1; }
 .tree-like:hover, .tree-like.tree-liked { background: #f7e9e7; border-color: #e8cbc8; }
-.tree-card-error { margin: 0 16px 14px; }
+.tree-viewer-info .tree-card-error { flex-basis: 100%; }
 .tree-empty { padding-block: 18px; border-top: 1px solid var(--line-strong); color: var(--muted); }
 .tree-confirmation { margin-bottom: 16px; color: #295443; font-weight: 650; }
 .tree-pagination { margin-top: 22px; }

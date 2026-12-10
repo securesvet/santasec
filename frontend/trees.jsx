@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { createStore, reconcile } from 'solid-js/store';
 import { TreeHomePreview } from './tree-home-preview.jsx';
 
 const statusText = {
@@ -46,10 +47,9 @@ function HomeLink(props) {
   </ActionLink>;
 }
 
-function PhotoCard(props) {
+function PhotoLink(props) {
   const label = () => 'Новогодняя ёлка · ' + locationName(props.photo);
-  return <article class="tree-photo-card">
-    <a class="tree-photo-link" href={photoUrl(props.photo.id)} target={props.open ? undefined : '_blank'} rel="noopener"
+  return <a class="tree-photo-link" href={photoUrl(props.photo.id)} target={props.open ? undefined : '_blank'} rel="noopener"
       aria-label={label() + ' · открыть фото'} aria-haspopup={props.open ? 'dialog' : undefined}
       onClick={event => {
         if (!props.open || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -58,7 +58,12 @@ function PhotoCard(props) {
       }}>
       <img src={photoUrl(props.photo.id)} alt={label()} width={props.photo.width} height={props.photo.height}
         loading="lazy" decoding="async" />
-    </a>
+  </a>;
+}
+
+function PhotoCard(props) {
+  return <article class="tree-photo-card">
+    <PhotoLink photo={props.photo} />
     <div class="tree-photo-caption">
       <div>
         <h2>{props.photo.city}</h2>
@@ -71,18 +76,19 @@ function PhotoCard(props) {
 }
 
 function usePhotoPage(path, initial) {
-  const [items, setItems] = createSignal(initial?.items || []);
+  const [photos, setPhotos] = createStore({ items: initial?.items || [] });
   const [next, setNext] = createSignal(initial?.next ?? null);
   const [loading, setLoading] = createSignal(!initial);
   const [error, setError] = createSignal('');
 
   async function load(append = false) {
+    if (append && loading()) return;
     setLoading(true);
     setError('');
     try {
       const cursor = append ? (path.includes('?') ? '&' : '?') + 'before=' + next() : '';
       const response = await api(path + cursor);
-      setItems(previous => append ? [...previous, ...response.items] : response.items);
+      setPhotos('items', reconcile(append ? [...photos.items, ...response.items] : response.items));
       setNext(response.next);
     } catch (problem) {
       setError(problem.message);
@@ -93,29 +99,38 @@ function usePhotoPage(path, initial) {
 
   onMount(() => load());
   return {
-    items, loading, error, next, load,
-    remove: id => setItems(previous => previous.filter(photo => photo.id !== id)),
+    items: () => photos.items, loading, error, next, load,
+    remove: id => setPhotos('items', reconcile(photos.items.filter(photo => photo.id !== id))),
   };
+}
+
+function PhotoSkeletons(props) {
+  return <div class={props.class} role="status" aria-label="Загружаются фотографии">
+    <For each={props.items}>{() => <span class="skeleton skeleton-photo"></span>}</For>
+  </div>;
 }
 
 function PhotoGrid(props) {
   const page = props.page;
   return <>
-    <Show when={page.loading() && !page.items().length}><p class="tree-empty" role="status">Загружаем фотографии…</p></Show>
+    <Show when={page.loading() && !page.items().length}><PhotoSkeletons class="tree-grid" items={[1, 2, 3]} /></Show>
     <Show when={page.error()}><p class="error" role="alert">{page.error()}</p></Show>
     <Show when={!page.error() && !page.loading() && !page.items().length && page.next() === null}>
       <p class="tree-empty">{props.empty}</p>
     </Show>
     <div class="tree-grid" classList={{ 'tree-grid-moderation': props.moderation }}><For each={page.items()}>{props.children}</For></div>
     <Show when={page.next() !== null || page.error()}>
-      <div class="tree-pagination"><button type="button" class="btn btn-secondary" disabled={page.loading()}
-        onClick={() => page.load(page.next() !== null)}>{page.loading() ? 'Загрузка…' : page.error() ? 'Повторить' : 'Показать ещё'}</button></div>
+      <div class="tree-pagination">
+        <Show when={!page.loading()} fallback={<span class="skeleton skeleton-more" role="status" aria-label="Загружаются фотографии"></span>}>
+          <button type="button" class="btn btn-secondary" onClick={() => page.load(page.next() !== null)}>{page.error() ? 'Повторить' : 'Показать ещё'}</button>
+        </Show>
+      </div>
     </Show>
   </>;
 }
 
-function GalleryPhoto(props) {
-  const [likes, setLikes] = createSignal({ likes: props.photo.likes, liked: props.photo.liked });
+function GalleryPhotoDetails(props) {
+  const likes = () => props.reaction || props.photo;
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal('');
 
@@ -124,7 +139,7 @@ function GalleryPhoto(props) {
     setSaving(true);
     setError('');
     try {
-      setLikes(await api('/' + props.photo.id + '/like', { liked: !likes().liked }));
+      props.onLike(await api('/' + props.photo.id + '/like', { liked: !likes().liked }));
     } catch (problem) {
       setError(problem.message);
     } finally {
@@ -132,22 +147,32 @@ function GalleryPhoto(props) {
     }
   }
 
-  return <PhotoCard photo={props.photo} open={props.open} aside={<button type="button" class="tree-like"
-    classList={{ 'tree-liked': likes().liked }} aria-pressed={likes().liked}
-    aria-label={'Лайк · ' + likes().likes} disabled={saving()} onClick={toggleLike}>
-    <span aria-hidden="true">{likes().liked ? '♥' : '♡'}</span><span>{likes().likes}</span>
-  </button>}>
+  return <div class="tree-viewer-info">
+    <p>{locationName(props.photo)}</p>
+    <button type="button" class="tree-like" classList={{ 'tree-liked': likes().liked }} aria-pressed={likes().liked}
+      aria-label={'Лайк · ' + likes().likes} disabled={saving()} onClick={toggleLike}>
+      <span aria-hidden="true">{likes().liked ? '♥' : '♡'}</span><span>{likes().likes}</span>
+    </button>
+    <Show when={props.state.account?.tree_moderator}><HomeLink photo={props.photo} /></Show>
     <Show when={error()}><p class="error tree-card-error" role="alert">{error()}</p></Show>
-    <Show when={props.state.account?.tree_moderator}>
-      <div class="tree-review"><div><HomeLink photo={props.photo} /></div></div>
-    </Show>
-  </PhotoCard>;
+  </div>;
 }
 
 export function TreeGallery(props) {
   const page = usePhotoPage('', props.state.galleryPage);
   const [selected, setSelected] = createSignal();
+  const [reactions, setReactions] = createStore({});
+  let sentinel;
   let viewer;
+
+  createEffect(() => {
+    if (page.next() === null || page.loading() || page.error()) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) page.load(true);
+    }, { rootMargin: '320px' });
+    observer.observe(sentinel);
+    onCleanup(() => observer.disconnect());
+  });
 
   function openPhoto(photo) {
     setSelected(photo);
@@ -155,18 +180,21 @@ export function TreeGallery(props) {
   }
 
   return <>
-    <TreeHeading title="Витрина ёлок" back="/" wide lead="Фотографии новогодних ёлок от участников «Тайного Санты»." actions={<>
-      <ActionLink href="/trees/upload" primary>Добавить свою ёлку</ActionLink>
-      <Show when={props.state.account?.email}><ActionLink href="/trees/mine">Мои фото</ActionLink></Show>
-      <Show when={props.state.account?.tree_moderator}><ActionLink href="/trees/moderation">Модерация</ActionLink></Show>
-    </>} />
-    <PhotoGrid page={page} empty="Здесь появятся ёлки, которые прошли модерацию.">
-      {photo => <GalleryPhoto photo={photo} state={props.state} open={openPhoto} />}
-    </PhotoGrid>
+    <h1 class="visually-hidden">Витрина ёлок</h1>
+    <Show when={page.loading() && !page.items().length}><PhotoSkeletons class="tree-masonry" items={[1, 2, 3, 4, 5, 6]} /></Show>
+    <Show when={page.error()}><p class="error" role="alert">{page.error()}</p></Show>
+    <Show when={!page.loading() && !page.error() && !page.items().length}><p class="tree-empty">Фотографий пока нет.</p></Show>
+    <div class="tree-masonry"><For each={page.items()}>{photo => <PhotoLink photo={photo} open={openPhoto} />}</For></div>
+    <div ref={sentinel} class="tree-gallery-end">
+      <Show when={page.loading() && page.items().length > 0}><span class="skeleton skeleton-more" role="status" aria-label="Загружаются фотографии"></span></Show>
+    </div>
+    <a class="tree-add" href="/trees/upload" title="Добавить свою ёлку" aria-label="Добавить свою ёлку"><span aria-hidden="true">+</span></a>
     <dialog ref={viewer} class="tree-viewer" aria-label="Фотография ёлки"
       onClick={event => { if (event.target === viewer) viewer.close(); }}>
-      <Show when={selected()}>{photo => <img src={photoUrl(photo().id)} alt={'Новогодняя ёлка · ' + locationName(photo())}
-        width={photo().width} height={photo().height} />}</Show>
+      <Show when={selected()} keyed>{photo => <>
+        <img src={photoUrl(photo.id)} alt={'Новогодняя ёлка · ' + locationName(photo)} width={photo.width} height={photo.height} />
+        <GalleryPhotoDetails photo={photo} state={props.state} reaction={reactions[photo.id]} onLike={value => setReactions(photo.id, value)} />
+      </>}</Show>
       <button type="button" class="tree-viewer-close" autofocus aria-label="Закрыть фото" onClick={() => viewer.close()}>×</button>
     </dialog>
   </>;
@@ -524,7 +552,7 @@ function HomePhoto() {
 
   return <>
     <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
-    <Show when={photo()} fallback={<Show when={!error()}><p class="tree-empty" role="status">Загружаем фото…</p></Show>}>
+    <Show when={photo()} fallback={<Show when={!error()}><PhotoSkeletons class="tree-grid" items={[1]} /></Show>}>
       <div class="tree-home-actions">
         <div>
           <strong>{locationName(photo())}</strong>
