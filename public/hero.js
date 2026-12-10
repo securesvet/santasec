@@ -38,7 +38,7 @@ function showCountdown(countdown) {
 }
 
 const sampleSide = 96;
-const compactHero = '(max-width: 720px), (max-width: 1120px) and (orientation: portrait)';
+const flatTreeHero = '(max-width: 720px), (max-width: 1120px) and (orientation: portrait), (max-width: 1120px) and (pointer: coarse) and (hover: none)';
 
 function foregroundAlpha(image) {
   const canvas = document.createElement('canvas');
@@ -102,7 +102,7 @@ function enableTreeDepth(hero) {
   const foreground = hero.querySelector('.hero-tree-foreground');
   const number = hero.querySelector('[data-countdown-days]');
   const countdown = hero.querySelector('[data-new-year]');
-  const compact = matchMedia(compactHero);
+  const flat = matchMedia(flatTreeHero);
   let alpha;
   let focus;
 
@@ -119,9 +119,7 @@ function enableTreeDepth(hero) {
     hero.style.removeProperty('--hero-image-position');
     const [defaultX, defaultY] = getComputedStyle(photo).objectPosition.split(' ').map(value => parseFloat(value) / 100);
     const excess = width - frame.width;
-    const centers = compact.matches
-      ? [.58, .70, .80, .90, .98, .44, .34, .20, .08]
-      : [.60, .70, .80, .44, .34];
+    const centers = flat.matches ? [.58] : [.60, .70, .80, .44, .34];
     const positions = positionable && excess > 1
       ? centers.map(center => Math.max(0, Math.min(1, (focus * width - frame.width * center) / excess)))
       : [positionable ? .5 : defaultX];
@@ -130,7 +128,7 @@ function enableTreeDepth(hero) {
     let left = null;
     const previousShift = parseFloat(countdown.style.getPropertyValue('--countdown-shift')) || 0;
     const anchor = heading.left - previousShift;
-    if (alpha && heading.width && heading.height && (featured || !compact.matches)) {
+    if (!flat.matches && alpha && heading.width && heading.height) {
       const minimum = frame.left + 18;
       const maximum = frame.right - Math.max(countdown.offsetWidth, heading.width) - 18;
       if (maximum >= minimum) {
@@ -159,6 +157,7 @@ function enableTreeDepth(hero) {
   const observer = new ResizeObserver(align);
   observer.observe(photo);
   observer.observe(number);
+  flat.addEventListener('change', align);
   photo.addEventListener('load', align);
   window.addEventListener('resize', align, { passive: true });
 
@@ -239,15 +238,15 @@ export function startHero(hero) {
     return showFeaturedTree(hero, tree, setForeground, () => current === version);
   };
   if (location.pathname === '/' && !location.hash.startsWith('#/')) {
-    const compact = matchMedia(compactHero);
+    const flat = matchMedia(flatTreeHero);
     function loadDefaultForeground() {
-      if (compact.matches || hero.hasAttribute('data-featured-tree')) return;
-      compact.removeEventListener('change', loadDefaultForeground);
+      if (flat.matches || hero.hasAttribute('data-featured-tree')) return;
+      flat.removeEventListener('change', loadDefaultForeground);
       loadImage('/assets/yekaterinburg-tree-foreground.webp').then(image => {
         if (!hero.hasAttribute('data-featured-tree')) setForeground(image);
       }).catch(() => undefined);
     }
-    compact.addEventListener('change', loadDefaultForeground);
+    flat.addEventListener('change', loadDefaultForeground);
     loadDefaultForeground();
     loadFeaturedTree(showTree);
   }

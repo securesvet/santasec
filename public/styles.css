@@ -96,6 +96,42 @@ html[data-motion] .btn:is(:hover, :active) { transform: none; }
   justify-items: start;
   gap: clamp(14px, 2vw, 28px);
 }
+.hero-create { position: relative; }
+.hero-create:focus-visible { outline-offset: 8px; }
+.hero-create-garland {
+  position: absolute;
+  inset: -3px;
+  border: 1px solid #aeb47a9c;
+  border-radius: calc(var(--r-button) + 3px);
+  pointer-events: none;
+}
+.hero-create-garland > span {
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  width: 5px;
+  height: 8px;
+  border-radius: 50% 50% 48% 48%;
+  background: radial-gradient(ellipse at 44% 40%, #fff6db, var(--bulb) 62%);
+  box-shadow: 0 0 6px var(--bulb);
+  transform: translate(-50%, -50%) rotate(var(--angle));
+}
+.hero-create-garland > span::before {
+  content: "";
+  position: absolute;
+  inset: -2px 1px auto;
+  height: 3px;
+  border-radius: 1px;
+  background: #6e7c51;
+}
+.hero-create-garland > :nth-child(1) { --x: 16%; --y: 0%; --angle: 153deg; --bulb: #ffd98b; }
+.hero-create-garland > :nth-child(2) { --x: 45%; --y: 0%; --angle: 199deg; --bulb: #f88764; }
+.hero-create-garland > :nth-child(3) { --x: 77%; --y: 0%; --angle: 165deg; --bulb: #c9e78c; }
+.hero-create-garland > :nth-child(4) { --x: 100%; --y: 47%; --angle: -67deg; --bulb: #ffd98b; }
+.hero-create-garland > :nth-child(5) { --x: 84%; --y: 100%; --angle: -18deg; --bulb: #f88764; }
+.hero-create-garland > :nth-child(6) { --x: 56%; --y: 100%; --angle: 16deg; --bulb: #ffd98b; }
+.hero-create-garland > :nth-child(7) { --x: 24%; --y: 100%; --angle: -15deg; --bulb: #c9e78c; }
+.hero-create-garland > :nth-child(8) { --x: 0%; --y: 58%; --angle: 69deg; --bulb: #f88764; }
 .how-grid,.faq-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
 h1, h2 { font-family: var(--font-display); font-weight: var(--display-weight); letter-spacing: var(--display-tracking); line-height: 1.12; }
 .app-snow { display: none; position: fixed; inset: 0; z-index: 0; overflow: clip; pointer-events: none; }
