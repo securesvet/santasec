@@ -34,9 +34,9 @@
 * { box-sizing: border-box; }
 html { scroll-padding-top: calc(var(--bar) + 12px); }
 @media (prefers-reduced-motion: no-preference) {
-  html:has(body:not(.in-app) > #home:not([hidden])) { scroll-snap-type: y proximity; }
-  #home > section, body:not(.in-app) .site-footer { scroll-snap-align: start; }
-  #home > .hero { scroll-margin-top: calc(-1 * (var(--bar) + 12px)); }
+  html:has(body:not(.in-app) > #home:not([hidden])) { scroll-snap-type: y mandatory; scroll-padding-top: 0; }
+  #home > section, body:not(.in-app) .site-footer { scroll-snap-align: start; scroll-snap-stop: always; }
+  #home > .section, body:not(.in-app) .site-footer .wrap { padding-block-start: max(var(--section-top), var(--bar) + 12px); }
 }
 body { margin: 0; background: var(--bg) var(--snow) center 46px / 448px 356px; color: var(--ink); font: 400 1rem/1.58 var(--font-body); }
 [hidden] { display: none !important; }
@@ -50,7 +50,7 @@ p, h1, h2, h3, ul, ol, figure { margin: 0; }
 .skip-link { position: absolute; z-index: 20; top: .7rem; left: 0; padding: 10px 16px; background: var(--paper); color: var(--ink); transform: translateY(-160%); }
 .skip-link:focus { transform: none; }
 .topbar { position: fixed; inset: 0 0 auto; z-index: 10; height: var(--bar); background: var(--night); color: var(--ivory); border-bottom: 1px solid var(--night-line); }
-body:not(.game-muted) .topbar {
+html:not([data-muted-header]) .topbar {
   background:
     linear-gradient(90deg, #1538248c, var(--spruce) 42% 65%, #1538248c),
     var(--spruce-needles) left top / auto 650% no-repeat,
@@ -255,7 +255,7 @@ body.in-app .app-snow { display: block; opacity: .88; }
 }
 .hero-santas-photo { width: clamp(84px, 8vw, 112px); height: auto; border-radius: var(--r-button); }
 .hero-santas-value { color: var(--gold); font: 400 clamp(1.7rem, 3vw, 2.45rem)/1.16 var(--font-display); }
-.section { min-height: 100svh; display: grid; align-items: center; padding-block: clamp(70px, 14vh, 150px); }
+.section { --section-top: clamp(70px, 14vh, 150px); min-height: 100svh; display: grid; align-items: center; padding-block: var(--section-top); }
 h2 { font-size: var(--t-h2); }
 h3 { font-weight: 650; font-size: 1.14rem; letter-spacing: -.02em; }
 .how { background: var(--paper); }
@@ -283,7 +283,7 @@ summary::after { content: "+"; color: var(--accent); font-size: 1.25em; margin-l
 details[open] > summary::after { content: "−"; }
 .question-list p { padding-bottom: 18px; color: var(--muted); max-width: 53ch; }
 .site-footer { position: relative; background: var(--night); color: var(--ivory); border-top: 1px solid var(--night-line); }
-.site-footer .wrap { display: flex; flex-direction: column; justify-content: center; min-height: 100svh; padding-block: clamp(56px, 9vh, 90px); }
+.site-footer .wrap { --section-top: clamp(56px, 9vh, 90px); display: flex; flex-direction: column; justify-content: center; min-height: 100svh; padding-block: var(--section-top); }
 .close-content { flex: 1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: center; align-items: start; gap: 24px; padding-block: 12px 30px; }
 .close-content h2 { max-width: 15ch; }
 .close-content .btn { margin-top: 24px; }
@@ -406,7 +406,7 @@ select { appearance: none; padding-right: 30px; background: linear-gradient(45de
   .topbar-account { grid-area: 1 / 2; }
   .main-nav { grid-area: 2 / 1 / 3 / -1; justify-content: center; gap: 26px; border-top: 1px solid var(--night-line); }
   .how-grid,.faq-grid,.columns,.close-content { grid-template-columns: minmax(0, 1fr); }
-  .section { padding-block: 54px; min-height: 100svh; }
+  .section { --section-top: 54px; }
   .how-grid,.faq-grid { gap: 26px; }
   .faq h2 { max-width: 17ch; }
   .demo-stage { min-height: 290px; padding: 22px; }

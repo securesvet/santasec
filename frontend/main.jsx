@@ -17,7 +17,10 @@ const [screen, setScreen] = createSignal(galleryPage
   ? { name: 'trees', galleryPage, signIn: requireLogin }
   : { name: 'status', status: { title: '' } });
 const [chatView, setChatView] = createSignal({});
-const [headerAccount, setHeaderAccount] = createSignal();
+const headerFields = ['email', 'name', 'avatar', 'tree_moderator'];
+const [headerAccount, setHeaderAccount] = createSignal(undefined, {
+  equals: (previous, next) => headerFields.every(field => previous?.[field] === next?.[field]),
+});
 const [alerts, setAlerts] = createSignal({ items: [], unread: 0 });
 const controls = document.querySelector('.topbar-account');
 controls.replaceChildren();
@@ -274,8 +277,21 @@ async function navigate(initial = false) {
 }
 
 function setGameAppearance() {
-  const game = Boolean(data && ['manage', 'play', 'join'].includes(route.name));
+  const gameScreen = ['manage', 'play', 'join'].includes(route.name);
+  const game = Boolean(data && gameScreen);
   const drawn = data?.draw_published ?? data?.drawn;
+  const loadingGame = !data && (gameScreen || route.name === 'game');
+  let mutedHeader = game ? !drawn : loadingGame;
+  if ((game || loadingGame) && route.slug) {
+    try {
+      const key = 'santasec-header:' + route.slug;
+      const saved = sessionStorage.getItem(key);
+      const appearance = mutedHeader ? 'muted' : 'festive';
+      if (game && saved !== appearance) sessionStorage.setItem(key, appearance);
+      if (loadingGame) mutedHeader = saved !== 'festive';
+    } catch { /* The current game data still controls the header. */ }
+  }
+  document.documentElement.toggleAttribute('data-muted-header', mutedHeader);
   document.body.classList.toggle('game-muted', game && !drawn);
   document.body.classList.toggle('game-festive', game && drawn);
 }
@@ -771,14 +787,7 @@ app.addEventListener('submit', async event => {
   }
 });
 
-app.addEventListener('click', async event => {
-  const switchRole = event.target.closest('.game-role-switch a');
-  if (switchRole && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-    event.preventDefault();
-    history.pushState(null, '', switchRole.href);
-    navigate();
-    return;
-  }
+async function dispatchAction(event) {
   const target = event.target.closest('button[data-action]');
   if (!target || target.disabled) return;
   target.disabled = true;
@@ -788,6 +797,17 @@ app.addEventListener('click', async event => {
     target.disabled = false;
     if (target.dataset.action === 'resend-code') updateLoginCooldown();
   }
+}
+
+app.addEventListener('click', event => {
+  const switchRole = event.target.closest('.game-role-switch a');
+  if (switchRole && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    history.pushState(null, '', switchRole.href);
+    navigate();
+    return;
+  }
+  dispatchAction(event);
 });
 
 app.addEventListener('input', event => {
@@ -821,6 +841,7 @@ app.addEventListener('change', event => {
 
 const profileMenu = document.querySelector('.profile-menu');
 const notificationMenu = document.querySelector('.notification-menu');
+profileMenu.addEventListener('click', dispatchAction);
 notificationMenu.addEventListener('toggle', () => { if (notificationMenu.open) loadNotifications(); });
 notificationMenu.addEventListener('click', async event => {
   const notice = event.target.closest('a[data-notice]');

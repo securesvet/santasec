@@ -724,6 +724,15 @@ export function AccountControls(props) {
         <a href="/games">Мои игры</a><a href="/settings" hidden={!props.account?.email}>Настройки</a>
         <Show when={props.account?.email}><a href="/trees/mine">Мои фото ёлок</a></Show>
         <Show when={props.account?.tree_moderator}><a href="/trees/moderation">Модерация ёлок</a></Show>
+        <Show when={props.account?.email}>
+          <button type="button" class="profile-logout" data-action="account-logout">
+            <svg class="profile-logout-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+              stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m5-12 4 4-4 4m4-4H9" />
+            </svg>
+            Выйти
+          </button>
+        </Show>
       </nav>
     </details>
   </>;

@@ -935,6 +935,7 @@ async fn response_headers(request: Request, next: Next) -> Response {
     let api = path.starts_with("/api/");
     let tree_editor = matches!(path, "/trees/moderation" | "/trees/home");
     let tree_preview = path == "/trees/preview";
+    let spruce_image = path == "/assets/envelope-small.webp";
     let metrika_page = metrika::public_page(path);
     let private = api
         || path.starts_with("/game/")
@@ -945,6 +946,7 @@ async fn response_headers(request: Request, next: Next) -> Response {
             "/create" | "/games" | "/login" | "/profile" | "/settings" | "/healthz" | "/privacy"
         );
     let mut response = next.run(request).await;
+    let cache_spruce = spruce_image && response.status().is_success();
     let headers = response.headers_mut();
     for (name, value) in [
         ("referrer-policy", "no-referrer"),
@@ -974,6 +976,8 @@ async fn response_headers(request: Request, next: Next) -> Response {
     }
     if api || tree_preview {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if cache_spruce {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
     }
     response
 }

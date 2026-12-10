@@ -385,8 +385,11 @@ body.game-festive { background: #172f25; }
 .profile-toggle-label { font-size: .88rem; }
 .profile-menu nav { position: absolute; z-index: 20; inset: calc(100% + 6px) 0 auto auto; min-width: 146px; display: grid; padding: 4px; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: var(--r-button); }
 .profile-menu:not([open]) nav { display: none; }
-.profile-menu nav a { min-height: 44px; display: grid; align-items: center; padding: 4px 11px; border-radius: 4px; font-size: .92rem; }
-.profile-menu nav a:hover { background: var(--p-surface); }
+.profile-menu nav :is(a, button) { min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px 11px; border-radius: 4px; font-size: .92rem; }
+.profile-menu nav :is(a, button):hover { background: var(--p-surface); }
+.profile-menu nav :focus-visible { outline-color: var(--accent); outline-offset: -2px; }
+.profile-logout { margin-top: 4px; border: 0; border-top: 1px solid var(--line); background: transparent; color: var(--accent); text-align: left; }
+.profile-logout-icon { width: 18px; height: 18px; flex: none; }
 .portrait-photo { position: absolute; width: 100%; height: 100%; inset: 0; object-fit: cover; border-radius: 50%; }
 .portrait-santa .portrait-photo { object-position: center 20%; }
 .avatar-file { position: relative; margin-top: 11px; cursor: pointer; }
@@ -629,7 +632,8 @@ body.game-festive .app { z-index: 1; }
 .notification-card:hover { background: var(--p-surface); }
 .notification-card span { font-size: .8rem; color: var(--muted); }
 
-body:not(.game-muted) :is(.topbar, .site-footer)::after {
+html:not([data-muted-header]) .topbar::after,
+body:not(.game-muted) .site-footer::after {
   content: "";
   position: absolute;
   z-index: -1;
@@ -648,7 +652,7 @@ body:not(.game-muted) :is(.topbar, .site-footer)::after {
   background-repeat: repeat-x;
   filter: drop-shadow(0 1px 5px #f4ca6895);
 }
-body:not(.game-muted) .topbar::after { bottom: -19px; }
+html:not([data-muted-header]) .topbar::after { bottom: -19px; }
 body:not(.game-muted) .site-footer::after { top: -4px; z-index: 0; }
 body:not(.in-app) .site-footer::after { top: auto; bottom: 0; transform: scaleY(-1); }
 body.in-app:not(.game-muted) .site-footer .footer-line { padding-top: 23px; }
