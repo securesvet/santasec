@@ -64,6 +64,9 @@ const Panel = props => <section class={'panel stack ' + (props.class || '')}><h2
 const Form = props => <form class="stack" data-submit={props.action}>{props.children}<p class="error" role="alert" hidden></p></form>;
 const Lock = props => <span class="game-lock" aria-hidden="true">{props.open ? '🔓' : '🔒'}</span>;
 const Copy = props => <Button action="copy" value={props.href}>{props.children}</Button>;
+const Garland = () => <span class="button-garland" aria-hidden="true">
+  <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+</span>;
 
 function Input(props) {
   return <label class="field">{props.label}
@@ -130,7 +133,7 @@ function SettingsFields(props) {
 function CardFields(props) {
   const card = () => props.card ?? {};
   return <>
-    <Input label="Имя или никнейм" name="name" value={card().name} maxLength={70} required />
+    <Input label="Имя" name="name" value={card().name} maxLength={70} required />
     <Show when={props.pickAvatar}><PortraitPicker avatar={card().avatar} name={card().name} /></Show>
     <Show when={!props.small}>
       <Area label="Пожелания" name="wishes" value={card().wishes} maxLength={2000} placeholder="Что вас порадует? Можно добавить ссылки." />
@@ -168,17 +171,19 @@ export function RecipientCard(props) {
       <div><p>Ваш подопечный</p><h2 tabindex="-1">{props.recipient.name}</h2></div>
     </div>
     <div class="recipient-details stack"><CardDetails card={props.recipient} settings={props.settings} /></div>
-    <Show when={props.chatHref}><div><Link href={props.chatHref} kind="primary">Написать подопечному</Link></div></Show>
+    <Show when={props.chatHref}><div><Link href={props.chatHref} kind="primary">Написать подопечному <Garland /></Link></div></Show>
   </article>;
 }
 
-function RecipientPreview() {
+function RecipientPreview(props) {
   return <div class="recipient-card recipient-preview">
     <div class="recipient-preview-art" aria-hidden="true">
       <div class="recipient-preview-name"><span></span><i></i></div>
       <div class="recipient-preview-wishes"><span></span><span></span><span></span></div>
     </div>
-    <button type="button" class="btn btn-primary awaiting-reveal" data-action="reveal">Узнать подопечного</button>
+    <button type="button" class="btn btn-primary awaiting-reveal" data-action="reveal">
+      Узнать подопечного <Show when={props.festive}><Garland /></Show>
+    </button>
   </div>;
 }
 
@@ -228,7 +233,7 @@ function Profile(props) {
     <section class="panel single stack">
       <p class="account-email">{account().email}</p>
       <Form action="profile">
-        <Input label="Имя или никнейм" name="name" value={account().name} maxLength={70} autocomplete="nickname" />
+        <Input label="Имя" name="name" value={account().name} maxLength={70} autocomplete="nickname" />
         <PortraitPicker avatar={account().avatar} name={fullName(account())} />
         <div class="actions"><Submit>Сохранить профиль</Submit><Button action="account-logout" kind="quiet">Выйти</Button></div>
       </Form>
@@ -334,7 +339,7 @@ function PlayerBoard(props) {
       </section>
       <Show when={d().drawn}>
         <div data-reveal-slot>
-          <Switch fallback={<RecipientPreview />}>
+            <Switch fallback={<RecipientPreview festive={d().draw_published} />}>
             <Match when={s().revealing}><Motion markup={sealedLetter(true)} /></Match>
             <Match when={d().recipient}>
               <RecipientCard recipient={d().recipient} settings={d().settings} chatHref={playPath(s(), 'chat/recipient')} />
@@ -459,7 +464,9 @@ function ParticipantProfile(props) {
 }
 
 function PairsButton(props) {
-  return <Button action="show-pairs" kind="quiet"><Lock open /><span>{props.open ? 'Скрыть пары' : 'Показать пары'}</span></Button>;
+  return <Button action="show-pairs" kind="quiet"><Lock open /><span>{props.open ? 'Скрыть пары' : 'Показать пары'}</span>
+    <Show when={props.festive}><Garland /></Show>
+  </Button>;
 }
 
 function DrawPanel(props) {
@@ -468,9 +475,12 @@ function DrawPanel(props) {
   return <Panel title="Жеребьёвка">
     <GameInfo settings={d().settings} />
     <Show when={d().drawn && d().pending}><p>Участников без пары: {d().pending}.</p></Show>
-    <div><Show when={d().drawn} fallback={<Button action="draw" kind="primary">Провести жеребьёвку</Button>}>
+    <div><Show when={d().drawn} fallback={<div class="actions">
+      <Button action="draw" kind="primary">Провести жеребьёвку</Button>
+      <Copy href={invitePath(s().route.slug, 'join', d().lobby)}>Скопировать приглашение</Copy>
+    </div>}>
       <div class="actions">
-        <Show when={d().owner}><PairsButton open={s().shownPairs} /></Show>
+        <Show when={d().owner}><PairsButton open={s().shownPairs} festive /></Show>
         <Show when={d().pending}><Button action="late" kind="primary">Распределить новых</Button></Show>
         <Button action="reset" kind="danger">Сбросить результаты</Button>
       </div>
@@ -568,11 +578,10 @@ function Manage(props) {
   const s = () => props.state;
   const d = () => s().data;
   const nav = () => [
-    ['players', 'Участники'], ['draw', 'Жеребьёвка'], ...(d().drawn ? [['chat', 'Чат']] : []),
+    ['draw', 'Жеребьёвка'], ...(d().drawn ? [['chat', 'Чат']] : []),
     ['settings', 'Настройки'], ...(d().owner ? [['history', 'История']] : []),
   ];
-  const active = () => nav().some(([key]) => key === s().tab) ? s().tab : 'players';
-  const invitation = () => !d().drawn && active() === 'players';
+  const active = () => nav().some(([key]) => key === s().tab) ? s().tab : 'draw';
   return <Switch>
     <Match when={s().route.panel === 'participant'}><ParticipantProfile state={s()} /></Match>
     <Match when={d().quick}><QuickManage state={s()} /></Match>
@@ -585,9 +594,8 @@ function Manage(props) {
           </button>
         }</Index>
       </nav>
-      <div class={invitation() ? 'columns' : 'stack'}>
-        <div class="stack"><Switch fallback={<ManagePlayers state={s()} />}>
-          <Match when={active() === 'draw'}><DrawPanel state={s()} /></Match>
+      <div class="stack game-board">
+        <Switch fallback={<><DrawPanel state={s()} /><ManagePlayers state={s()} /></>}>
           <Match when={active() === 'settings'}><GameAccess state={s()} /></Match>
           <Match when={active() === 'chat'}><Chat state={s()} messages={props.messages} /></Match>
           <Match when={active() === 'history' && d().owner}><Panel title="История игры">
@@ -598,10 +606,7 @@ function Manage(props) {
               </time>
             </li>}</For></ul>
           </Panel></Match>
-        </Switch></div>
-        <Show when={invitation()}><aside class="stack"><Panel title="Приглашение">
-          <div><Copy href={invitePath(s().route.slug, 'join', d().lobby)}>Скопировать приглашение</Copy></div>
-        </Panel></aside></Show>
+        </Switch>
       </div>
     </Match>
   </Switch>;
@@ -692,7 +697,7 @@ export function AccountControls(props) {
   return <>
     <details class="notification-menu" hidden={!props.account?.email}>
       <summary aria-label={props.alerts.unread ? 'Уведомления · непрочитанных ' + props.alerts.unread : 'Уведомления'}>
-        <span aria-hidden="true">🔔</span>
+        <span class="notification-bell" aria-hidden="true"><span></span></span>
         <span class="notification-count" hidden={!props.alerts.unread}>{props.alerts.unread > 99 ? '99+' : props.alerts.unread}</span>
       </summary>
       <div class="notification-panel">

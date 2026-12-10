@@ -14,6 +14,7 @@
   background: var(--paper);
 }
 .tree-photo-link { display: block; background: #e5e9e1; }
+.tree-photo-link[aria-haspopup=dialog] { cursor: zoom-in; }
 .tree-photo-link:focus-visible { outline-offset: -4px; }
 .tree-photo-link img {
   display: block;
@@ -22,6 +23,35 @@
   max-height: 360px;
   object-fit: contain;
 }
+.tree-viewer {
+  width: max-content;
+  max-width: min(calc(100vw - 28px), 1260px);
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border: 1px solid #e8dfcd55;
+  border-radius: var(--r);
+  background: var(--night);
+  overflow: clip;
+}
+.tree-viewer::backdrop { background: #0c1715de; }
+.tree-viewer img { width: auto; height: auto; max-height: calc(100dvh - 30px); object-fit: contain; }
+.tree-viewer-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #fff4e073;
+  border-radius: var(--r-button);
+  color: var(--ivory);
+  background: #10211df2;
+  font-size: 1.65rem;
+  line-height: 1;
+}
+.tree-viewer-close:hover { background: #294438; }
+.tree-viewer-close:focus-visible { outline-color: var(--gold); }
+body:has(.tree-viewer[open]) { overflow: hidden; }
 .tree-photo-caption {
   display: flex;
   align-items: center;

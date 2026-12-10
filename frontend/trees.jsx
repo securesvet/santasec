@@ -49,7 +49,13 @@ function HomeLink(props) {
 function PhotoCard(props) {
   const label = () => 'Новогодняя ёлка · ' + locationName(props.photo);
   return <article class="tree-photo-card">
-    <a class="tree-photo-link" href={photoUrl(props.photo.id)} target="_blank" rel="noopener" aria-label={label() + ' · открыть фото'}>
+    <a class="tree-photo-link" href={photoUrl(props.photo.id)} target={props.open ? undefined : '_blank'} rel="noopener"
+      aria-label={label() + ' · открыть фото'} aria-haspopup={props.open ? 'dialog' : undefined}
+      onClick={event => {
+        if (!props.open || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        props.open(props.photo);
+      }}>
       <img src={photoUrl(props.photo.id)} alt={label()} width={props.photo.width} height={props.photo.height}
         loading="lazy" decoding="async" />
     </a>
@@ -126,7 +132,7 @@ function GalleryPhoto(props) {
     }
   }
 
-  return <PhotoCard photo={props.photo} aside={<button type="button" class="tree-like"
+  return <PhotoCard photo={props.photo} open={props.open} aside={<button type="button" class="tree-like"
     classList={{ 'tree-liked': likes().liked }} aria-pressed={likes().liked}
     aria-label={'Лайк · ' + likes().likes} disabled={saving()} onClick={toggleLike}>
     <span aria-hidden="true">{likes().liked ? '♥' : '♡'}</span><span>{likes().likes}</span>
@@ -140,6 +146,14 @@ function GalleryPhoto(props) {
 
 export function TreeGallery(props) {
   const page = usePhotoPage('', props.state.galleryPage);
+  const [selected, setSelected] = createSignal();
+  let viewer;
+
+  function openPhoto(photo) {
+    setSelected(photo);
+    viewer.showModal();
+  }
+
   return <>
     <TreeHeading title="Витрина ёлок" back="/" wide lead="Фотографии новогодних ёлок от участников «Тайного Санты»." actions={<>
       <ActionLink href="/trees/upload" primary>Добавить свою ёлку</ActionLink>
@@ -147,8 +161,14 @@ export function TreeGallery(props) {
       <Show when={props.state.account?.tree_moderator}><ActionLink href="/trees/moderation">Модерация</ActionLink></Show>
     </>} />
     <PhotoGrid page={page} empty="Здесь появятся ёлки, которые прошли модерацию.">
-      {photo => <GalleryPhoto photo={photo} state={props.state} />}
+      {photo => <GalleryPhoto photo={photo} state={props.state} open={openPhoto} />}
     </PhotoGrid>
+    <dialog ref={viewer} class="tree-viewer" aria-label="Фотография ёлки"
+      onClick={event => { if (event.target === viewer) viewer.close(); }}>
+      <Show when={selected()}>{photo => <img src={photoUrl(photo().id)} alt={'Новогодняя ёлка · ' + locationName(photo())}
+        width={photo().width} height={photo().height} />}</Show>
+      <button type="button" class="tree-viewer-close" autofocus aria-label="Закрыть фото" onClick={() => viewer.close()}>×</button>
+    </dialog>
   </>;
 }
 
