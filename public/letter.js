@@ -28,48 +28,7 @@ export function portrait(avatar, name, hat = false) {
   </span>`;
 }
 
-export async function uploadPortrait(input) {
-  const file = input.files[0];
-  const picker = input.closest('.portrait-picker');
-  const error = picker.querySelector('[data-avatar-error]');
-  const submit = input.form.querySelector('[type=submit]');
-  error.hidden = true;
-  if (!file) return;
-  submit.disabled = true;
-  try {
-    if (file.size > 12 * 1024 * 1024) throw new Error('Выберите фото размером до 12 МБ.');
-    const image = await createImageBitmap(file).catch(() => { throw new Error('Не удалось открыть фото.'); });
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 256;
-    const context = canvas.getContext('2d');
-    const size = Math.min(image.width, image.height);
-    context.fillStyle = '#ede7db';
-    context.fillRect(0, 0, 256, 256);
-    context.drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256);
-    image.close();
-    let value = canvas.toDataURL('image/jpeg', .84);
-    if (value.length > 55_000) value = canvas.toDataURL('image/jpeg', .67);
-    if (input.files[0] !== file) return;
-    const choice = picker.querySelector('.portrait-uploaded');
-    const radio = choice.querySelector('input');
-    choice.querySelector('[data-avatar-preview]').innerHTML = portrait(value, '');
-    choice.hidden = false;
-    radio.value = value;
-    radio.checked = true;
-  } catch (problem) {
-    if (input.files[0] === file) {
-      error.textContent = problem.message;
-      error.hidden = false;
-    }
-  } finally {
-    if (input.files[0] === file) {
-      submit.disabled = false;
-      input.value = '';
-    }
-  }
-}
-
-function envelope() {
+export function envelope() {
   return `<span class="envelope-art" aria-hidden="true">
     <span class="envelope">
       <span class="envelope-base"></span>

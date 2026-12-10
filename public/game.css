@@ -10,6 +10,29 @@ body.game-festive { background: #172f25; }
 .game-festive .tabs .btn-quiet { color: var(--ivory); border-color: #9c9b73; background: #20382c; }
 .game-festive :is(.tabs, .game-board > .actions) .btn-quiet:hover { background: #385043; }
 .game-festive :is(.page-head, .tabs, .game-actions, .letter-trigger) :focus-visible { outline-color: var(--gold); }
+.game-festive .tabs .btn-primary { position: relative; }
+.game-festive .tabs .btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: -5px 1px auto;
+  height: 12px;
+  pointer-events: none;
+  background: url('/assets/snow-cap.png') center / 100% 100% no-repeat;
+}
+.game-festive .game-role-switch .btn { position: relative; padding-inline-end: 46px; }
+.game-festive .game-role-switch .btn::after {
+  content: "";
+  position: absolute;
+  right: 7px;
+  width: 35px;
+  height: 22px;
+  pointer-events: none;
+  background: linear-gradient(#c49861, #c49861) center / 93% 1px no-repeat,
+    repeating-linear-gradient(45deg, transparent 0 3px, #8cb081 3px 4px, #2c634b 4px 5px, transparent 5px 6px) top / 100% 50% no-repeat,
+    repeating-linear-gradient(135deg, transparent 0 3px, #a5b88a 3px 4px, #2c634b 4px 5px, transparent 5px 6px) bottom / 100% 50% no-repeat;
+  clip-path: polygon(0 44%, 21% 33%, 43% 13%, 86% 0, 100% 47%, 86% 100%, 41% 83%, 20% 65%, 0 57%);
+  transform: rotate(-24deg);
+}
 
 .game-board { gap: 20px; }
 .game-actions { align-items: stretch; }
@@ -369,6 +392,22 @@ body.game-festive { background: #172f25; }
 .avatar-file { position: relative; margin-top: 11px; cursor: pointer; }
 .avatar-file input { position: absolute; width: 100%; height: 100%; inset: 0; opacity: 0; cursor: pointer; }
 .avatar-file:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.avatar-crop canvas {
+  display: block;
+  width: min(100%, 256px, 52dvh);
+  height: auto;
+  margin-inline: auto;
+  border-radius: 50%;
+  touch-action: none;
+  cursor: grab;
+}
+.avatar-crop canvas:active { cursor: grabbing; }
+.avatar-crop input[type=range] {
+  padding: 0;
+  border: 0;
+  accent-color: var(--accent);
+}
+body:has(.avatar-crop[open]) { overflow: hidden; }
 
 /* Shared chat surfaces, with distinct contact and transcript panes */
 .dialog-layout {
@@ -486,7 +525,7 @@ body.game-festive .app { z-index: 1; }
 }
 
 .game-title { display: flex; align-items: center; gap: clamp(10px, 2.4vw, 23px); min-width: 0; }
-.game-title .portrait { --portrait-size: clamp(44px, 7vw, 82px); }
+.game-title .portrait { --portrait-size: clamp(64px, 9vw, 108px); }
 .game-title > span:last-child { min-width: 0; }
 .game-page-header { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 14px 24px; margin-bottom: 24px; }
 .game-page-header .page-head { flex: 1 1 300px; min-width: 0; margin: 0; }
@@ -494,6 +533,7 @@ body.game-festive .app { z-index: 1; }
 .game-festive .game-role-switch :focus-visible { outline-color: var(--gold); }
 .saved-games li { padding: 0; }
 .saved-game { display: flex; align-items: center; gap: 13px; padding: 12px 6px; min-height: 65px; overflow-wrap: anywhere; }
+.saved-game .portrait { --portrait-size: clamp(48px, 7vw, 60px); }
 .saved-game:hover strong { text-decoration: underline; text-underline-offset: .18em; }
 .saved-game-arrow { color: var(--accent); margin-inline-start: auto; }
 .player-draw-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
@@ -528,6 +568,27 @@ body.game-festive .app { z-index: 1; }
 }
 .notification-menu > summary::after, .notification-menu[open] > summary::after { content: none; }
 .notification-menu > summary:hover, .notification-menu[open] > summary { background: #263a2e; }
+.notification-bell { position: relative; display: block; width: 25px; height: 26px; }
+.notification-bell::before, .notification-bell::after, .notification-bell > span { content: ""; position: absolute; }
+.notification-bell::before {
+  inset: 5px 2px 4px;
+  border-radius: 55% 55% 22% 22%;
+  clip-path: polygon(10% 99%, 4% 85%, 19% 73%, 24% 31%, 35% 8%, 50% 0, 65% 8%, 76% 31%, 81% 73%, 96% 85%, 90% 99%);
+  background: linear-gradient(110deg, #aa6625, #ffd185 42%, #fff0b6 52%, #d39442 74%), #e9b05d;
+}
+.notification-bell::after {
+  inset: auto 10px 1px;
+  height: 4px;
+  border-radius: 0 0 50% 50%;
+  background: #e6ad58;
+}
+.notification-bell > span {
+  z-index: 1;
+  inset: 1px 5px auto;
+  height: 9px;
+  clip-path: polygon(0 0, 50% 28%, 100% 0, 95% 73%, 63% 59%, 80% 100%, 59% 100%, 50% 76%, 38% 100%, 18% 100%, 35% 59%, 3% 73%);
+  background: linear-gradient(#ff9274, #c94042 55%, #9a2930);
+}
 .notification-count {
   position: absolute;
   inset: 3px 3px auto auto;
@@ -568,7 +629,7 @@ body.game-festive .app { z-index: 1; }
 .notification-card:hover { background: var(--p-surface); }
 .notification-card span { font-size: .8rem; color: var(--muted); }
 
-body:is(.game-festive, :not(.in-app)) :is(.topbar, .site-footer)::after {
+body:not(.game-muted) :is(.topbar, .site-footer)::after {
   content: "";
   position: absolute;
   z-index: -1;
@@ -587,9 +648,10 @@ body:is(.game-festive, :not(.in-app)) :is(.topbar, .site-footer)::after {
   background-repeat: repeat-x;
   filter: drop-shadow(0 1px 5px #f4ca6895);
 }
-body:is(.game-festive, :not(.in-app)) .topbar::after { bottom: -19px; }
-body:is(.game-festive, :not(.in-app)) .site-footer::after { top: -4px; z-index: 0; }
-body.game-festive .site-footer .footer-line { padding-top: 23px; }
+body:not(.game-muted) .topbar::after { bottom: -19px; }
+body:not(.game-muted) .site-footer::after { top: -4px; z-index: 0; }
+body:not(.in-app) .site-footer::after { top: auto; bottom: 0; transform: scaleY(-1); }
+body.in-app:not(.game-muted) .site-footer .footer-line { padding-top: 23px; }
 @media (min-width: 721px) {
   .notification-panel { right: 0; }
 }

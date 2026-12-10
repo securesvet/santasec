@@ -1,10 +1,11 @@
 import { createSignal } from 'solid-js';
 import { render as mountSolid } from 'solid-js/web';
 import { AccountControls, RecipientCard, Screen } from './views.jsx';
+import { uploadPortrait } from './avatar-crop.jsx';
 import { previewTreeInFrame } from './tree-home-preview.jsx';
 import { gamePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
-import { portrait, uploadPortrait, playReveal, playPack, stormTransition } from '../public/letter.js';
+import { envelope, portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
 
 const home = document.querySelector('#home');
 const app = document.querySelector('#app');
@@ -37,7 +38,7 @@ let loginEmail = '';
 let loginRetry;
 let loginTimer;
 let sendingLoginCode = false;
-let tab = 'players';
+let tab = 'draw';
 let editId = null;
 let shownPairs = null;
 let proposed = null;
@@ -109,6 +110,8 @@ function onHome(hash, initial) {
   app.hidden = true;
   document.body.classList.remove('in-app');
   document.title = 'Тайный Санта — бесплатная жеребьёвка онлайн';
+  const letter = document.querySelector('.close-photo');
+  if (!letter.querySelector('.envelope-art')) letter.insertAdjacentHTML('afterbegin', envelope());
   loadSantaCount();
   requestAnimationFrame(() => {
     const anchor = ['#how', '#faq', '#content'].includes(hash) && document.getElementById(hash.slice(1));
@@ -163,6 +166,7 @@ function configureGamePanel() {
 
 async function navigate(initial = false) {
   if (requestedUrl === location.href && !initial) return;
+  document.querySelector('.avatar-crop[open], .tree-viewer[open]')?.close();
   requestedUrl = location.href;
   const current = ++generation;
   const legacy = location.hash.startsWith('#/');
@@ -173,11 +177,10 @@ async function navigate(initial = false) {
   const sameRole = sameGame && name === route.name;
   const sameManagement = sameRole && name === 'manage';
   const viaParticipant = sameManagement && (panel === 'participant' || route.panel === 'participant');
-  const returnToDraw = panel === 'draw' || (viaParticipant && !panel);
   route = { name, token: sameRole ? route.token : token, panel, detail: channel, slug: canonical?.[1] };
   if (!sameRole) data = null;
   if (!sameGame) setGameAppearance();
-  tab = returnToDraw ? 'draw' : 'players';
+  tab = 'draw';
   editId = null;
   if (!viaParticipant) shownPairs = proposed = null;
   activeChat = '';
@@ -868,7 +871,7 @@ async function showPublishedDraw(updated) {
   try {
     await stormTransition(() => {
       if (current !== generation) return;
-      if (route.name === 'manage') tab = 'players';
+      if (route.name === 'manage') tab = 'draw';
       fresh(updated);
       window.scrollTo(0, 0);
     });
@@ -880,7 +883,8 @@ async function showPublishedDraw(updated) {
 async function refreshRoster() {
   const onPlayerBoard = route.name === 'play' && (!route.panel || ['draw', 'letter'].includes(route.panel)
     || route.panel === 'chat' && !data?.drawn);
-  const onManagerBoard = route.name === 'manage' && tab === 'players' && !editId && !app.querySelector('.add-player[open]');
+  const onManagerBoard = route.name === 'manage' && route.panel !== 'participant' && tab === 'draw'
+    && !editId && !app.querySelector('.add-player[open]');
   if (!data || data.quick || rosterLoading || drawTransition || document.hidden || !(onPlayerBoard || onManagerBoard)) return;
   const pendingEdit = '[data-reveal-slot] .letter-show:not([data-letter-phase=opened]), .letter-pack, form:focus-within, button:disabled';
   if (app.querySelector(pendingEdit)) return;

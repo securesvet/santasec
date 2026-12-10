@@ -51,7 +51,7 @@
       </nav>
       <div class="topbar-account nav-games ym-hide-content ym-disable-clickmap">
         <details class="notification-menu" hidden>
-          <summary aria-label="Уведомления"><span aria-hidden="true">🔔</span><span class="notification-count" hidden></span></summary>
+          <summary aria-label="Уведомления"><span class="notification-bell" aria-hidden="true"><span></span></span><span class="notification-count" hidden></span></summary>
           <div class="notification-panel">
             <div class="notification-heading"><strong>Уведомления</strong>
               <button type="button" class="notification-read-all" hidden>Прочитать все</button>
@@ -94,14 +94,17 @@
             <time class="hero-countdown-value"><span data-countdown-days></span> <span data-countdown-unit></span></time>
           </div>
           <div class="actions hero-actions">
-            <a class="btn btn-primary hero-create" href="/create">
+            <a class="btn btn-primary btn-with-garland" href="/create">
               Создать игру
-              <span class="hero-create-garland" aria-hidden="true">
+              <span class="button-garland" aria-hidden="true">
                 <span></span><span></span><span></span><span></span>
                 <span></span><span></span><span></span><span></span>
               </span>
             </a>
-            <a class="btn btn-secondary" href="/trees">Витрина ёлок</a>
+            <a class="btn btn-secondary btn-with-ornaments" href="/trees">
+              Витрина ёлок
+              <span class="button-ornaments" aria-hidden="true"><span></span><span></span><span></span></span>
+            </a>
           </div>
         </div>
         <div class="hero-metrics">
@@ -171,13 +174,19 @@
       <div class="close-content">
         <div>
           <h2>Готовы обменяться подарками?</h2>
-          <a class="btn btn-primary" href="/create">Создать игру</a>
+          <a class="btn btn-primary btn-with-garland" href="/create">
+            Создать игру
+            <span class="button-garland" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span>
+            </span>
+          </a>
         </div>
-        <div class="close-photo" data-visual>
-          <img src="/assets/envelope.webp" srcset="/assets/envelope-small.webp 640w, /assets/envelope.webp 1100w"
+        <a class="close-photo" href="/create" aria-label="Открыть форму создания игры" data-visual>
+          <img class="envelope-photo" src="/assets/envelope.webp" srcset="/assets/envelope-small.webp 640w, /assets/envelope.webp 1100w"
             sizes="(max-width: 720px) calc(100vw - 36px), 900px" width="1100" height="881" loading="lazy"
-            alt="Светлый конверт с сургучной печатью и еловой веткой">
-        </div>
+            alt="">
+        </a>
       </div>
       <div class="footer-line">
         <a class="brand" href="/"><img class="brand-logo" src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="Тайный Санта"></a>
