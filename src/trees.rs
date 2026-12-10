@@ -1,0 +1,625 @@
+use crate::{ApiError, ApiResult, App, account, chat_mail, mail::Notice, notifications};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::IntoResponse,
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{
+    ImageEncoder, ImageFormat, ImageReader, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder,
+};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use std::io::Cursor;
+use uuid::Uuid;
+
+pub const MAX_UPLOAD_BODY: usize = 2 * 1024 * 1024;
+pub const MAX_REVIEW_BODY: usize = 150_000;
+const PHOTO_EDGE: u32 = 1600;
+const MASK_EDGE: u32 = 320;
+const PAGE_SIZE: usize = 18;
+
+pub const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS tree_photos (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL, city TEXT NOT NULL, country TEXT NOT NULL,
+        jpeg BLOB NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+        mask BLOB, focus REAL, status TEXT NOT NULL DEFAULT 'pending'
+            CHECK(status IN ('pending', 'approved', 'rejected'))
+    );
+    CREATE INDEX IF NOT EXISTS tree_photos_status ON tree_photos(status);
+    CREATE INDEX IF NOT EXISTS tree_photos_owner ON tree_photos(email);
+    CREATE TABLE IF NOT EXISTS tree_likes (
+        photo_id TEXT NOT NULL REFERENCES tree_photos(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        PRIMARY KEY (photo_id, email)
+    );
+    CREATE TABLE IF NOT EXISTS tree_home_choice (
+        slot INTEGER PRIMARY KEY CHECK(slot = 1),
+        photo_id TEXT NOT NULL REFERENCES tree_photos(id) ON DELETE CASCADE
+    );
+";
+
+pub fn is_moderator(email: &str) -> bool {
+    email.eq_ignore_ascii_case("mursvyats@gmail.com")
+}
+
+pub fn moderator(db: &Connection, headers: &HeaderMap) -> ApiResult<()> {
+    let email = account::signed_in(db, headers)?;
+    if is_moderator(&email) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Модерация доступна только модератору сайта.",
+        ))
+    }
+}
+
+fn missing() -> ApiError {
+    ApiError::new(StatusCode::NOT_FOUND, "Фотография недоступна.")
+}
+
+#[derive(Deserialize)]
+pub struct Upload {
+    photo: String,
+    city: String,
+    country: String,
+}
+
+struct Photo {
+    jpeg: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+fn prepare_photo(encoded: &str) -> ApiResult<Photo> {
+    let invalid = || ApiError::bad("Не удалось прочитать фотографию. Выберите другое изображение.");
+    let encoded = encoded
+        .strip_prefix("data:image/jpeg;base64,")
+        .ok_or_else(invalid)?;
+    let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(PHOTO_EDGE);
+    limits.max_image_height = Some(PHOTO_EDGE);
+    limits.max_alloc = Some(24 * 1024 * 1024);
+    reader.limits(limits);
+    let pixels = reader.decode().map_err(|_| invalid())?.into_rgb8();
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, 88)
+        .encode_image(&pixels)
+        .map_err(ApiError::internal)?;
+    Ok(Photo {
+        jpeg,
+        width: pixels.width(),
+        height: pixels.height(),
+    })
+}
+
+pub async fn upload(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Upload>,
+) -> ApiResult<StatusCode> {
+    let email = app
+        .database(move |db| account::signed_in(db, &headers))
+        .await?;
+    let city = input.city.trim().to_owned();
+    if city.is_empty() || city.chars().count() > 80 || city.chars().any(char::is_control) {
+        return Err(ApiError::bad("Укажите город."));
+    }
+    let country = input.country.to_ascii_uppercase();
+    if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(ApiError::bad("Укажите страну."));
+    }
+    let photo = tokio::task::spawn_blocking(move || prepare_photo(&input.photo))
+        .await
+        .map_err(ApiError::internal)??;
+    app.database(move |db| {
+        db.execute(
+            "INSERT INTO tree_photos(id, email, city, country, jpeg, width, height)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                Uuid::new_v4().to_string(),
+                email,
+                city,
+                country,
+                photo.jpeg,
+                photo.width,
+                photo.height
+            ],
+        )
+        .map_err(ApiError::internal)?;
+        Ok(StatusCode::CREATED)
+    })
+    .await
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ReviewStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl ReviewStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PageQuery {
+    before: Option<i64>,
+    status: Option<ReviewStatus>,
+}
+
+#[derive(Serialize)]
+struct PhotoItem {
+    id: String,
+    city: String,
+    country: String,
+    width: u32,
+    height: u32,
+    status: String,
+    featured: bool,
+    pinned: bool,
+    likes: i64,
+    liked: bool,
+}
+
+#[derive(Serialize)]
+pub struct PhotoPage {
+    items: Vec<PhotoItem>,
+    next: Option<i64>,
+}
+
+fn page(
+    db: &Connection,
+    viewer: Option<&str>,
+    owner: Option<&str>,
+    status: Option<ReviewStatus>,
+    before: Option<i64>,
+) -> ApiResult<Json<PhotoPage>> {
+    let mut statement = db
+        .prepare(
+            "SELECT rowid, id, city, country, width, height, status, mask IS NOT NULL,
+                (SELECT COUNT(*) FROM tree_likes WHERE photo_id = p.id),
+                EXISTS(SELECT 1 FROM tree_likes WHERE photo_id = p.id AND email = ?1),
+                EXISTS(SELECT 1 FROM tree_home_choice WHERE slot = 1 AND photo_id = p.id)
+         FROM tree_photos p
+         WHERE (?2 IS NULL OR email = ?2) AND (?3 IS NULL OR status = ?3)
+           AND (?4 IS NULL OR rowid < ?4)
+         ORDER BY rowid DESC LIMIT ?5",
+        )
+        .map_err(ApiError::internal)?;
+    let mut rows = statement
+        .query_map(
+            params![
+                viewer,
+                owner,
+                status.map(ReviewStatus::as_str),
+                before,
+                PAGE_SIZE as i64 + 1
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    PhotoItem {
+                        id: row.get(1)?,
+                        city: row.get(2)?,
+                        country: row.get(3)?,
+                        width: row.get(4)?,
+                        height: row.get(5)?,
+                        status: row.get(6)?,
+                        featured: row.get(7)?,
+                        likes: row.get(8)?,
+                        liked: row.get(9)?,
+                        pinned: row.get(10)?,
+                    },
+                ))
+            },
+        )
+        .map_err(ApiError::internal)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ApiError::internal)?;
+    let next = if rows.len() > PAGE_SIZE {
+        rows.pop();
+        rows.last().map(|(cursor, _)| *cursor)
+    } else {
+        None
+    };
+    Ok(Json(PhotoPage {
+        items: rows.into_iter().map(|(_, photo)| photo).collect(),
+        next,
+    }))
+}
+
+pub async fn gallery(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> ApiResult<Json<PhotoPage>> {
+    app.database(move |db| {
+        let email = account::current(db, &headers)?;
+        page(
+            db,
+            email.as_deref(),
+            None,
+            Some(ReviewStatus::Approved),
+            query.before,
+        )
+    })
+    .await
+}
+
+pub async fn mine(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> ApiResult<Json<PhotoPage>> {
+    app.database(move |db| {
+        let email = account::signed_in(db, &headers)?;
+        page(db, Some(&email), Some(&email), None, query.before)
+    })
+    .await
+}
+
+pub async fn moderation(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> ApiResult<Json<PhotoPage>> {
+    app.database(move |db| {
+        moderator(db, &headers)?;
+        page(
+            db,
+            None,
+            None,
+            Some(query.status.unwrap_or(ReviewStatus::Pending)),
+            query.before,
+        )
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct Featured {
+    id: String,
+    city: String,
+    country: String,
+    focus: Option<f32>,
+    pinned: bool,
+}
+
+fn featured_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Featured> {
+    Ok(Featured {
+        id: row.get(0)?,
+        city: row.get(1)?,
+        country: row.get(2)?,
+        focus: row.get(3)?,
+        pinned: row.get(4)?,
+    })
+}
+
+#[derive(Deserialize)]
+pub struct FeatureQuery {
+    previous: Option<Uuid>,
+}
+
+pub async fn featured(
+    State(app): State<App>,
+    Query(query): Query<FeatureQuery>,
+) -> ApiResult<Json<Option<Featured>>> {
+    app.database(move |db| {
+        db.query_row(
+            "SELECT p.id, p.city, p.country, p.focus, h.photo_id IS NOT NULL
+             FROM tree_photos p LEFT JOIN tree_home_choice h ON h.slot = 1 AND h.photo_id = p.id
+             WHERE p.status = 'approved' AND (h.photo_id IS NOT NULL OR p.mask IS NOT NULL)
+             ORDER BY (h.photo_id IS NOT NULL) DESC, (p.id = ?1), RANDOM() LIMIT 1",
+            [query.previous.map(|id| id.to_string())],
+            featured_row,
+        )
+        .optional()
+        .map(Json)
+        .map_err(ApiError::internal)
+    })
+    .await
+}
+
+fn home_photo(db: &Connection, id: &str) -> ApiResult<Featured> {
+    db.query_row(
+        "SELECT id, city, country, focus,
+                EXISTS(SELECT 1 FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1)
+         FROM tree_photos WHERE id = ?1 AND status = 'approved'",
+        [id],
+        featured_row,
+    )
+    .optional()
+    .map_err(ApiError::internal)?
+    .ok_or_else(missing)
+}
+
+pub async fn home(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Featured>> {
+    app.database(move |db| {
+        moderator(db, &headers)?;
+        home_photo(db, &id.to_string()).map(Json)
+    })
+    .await
+}
+
+pub async fn photo(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let jpeg: Vec<u8> = app
+        .database(move |db| {
+            let email = account::current(db, &headers)?;
+            db.query_row(
+                "SELECT jpeg FROM tree_photos WHERE id = ?1
+             AND (status = 'approved' OR email = ?2 OR ?3)",
+                params![
+                    id.to_string(),
+                    email,
+                    email.as_deref().is_some_and(is_moderator)
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(ApiError::internal)?
+            .ok_or_else(missing)
+        })
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg")], jpeg))
+}
+
+pub async fn mask(State(app): State<App>, Path(id): Path<Uuid>) -> ApiResult<impl IntoResponse> {
+    let png: Vec<u8> = app.database(move |db| {
+        db.query_row(
+            "SELECT mask FROM tree_photos WHERE id = ?1 AND status = 'approved' AND mask IS NOT NULL",
+            [id.to_string()],
+            |row| row.get(0),
+        ).optional().map_err(ApiError::internal)?.ok_or_else(missing)
+    }).await?;
+    Ok(([(header::CONTENT_TYPE, "image/png")], png))
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Like {
+    liked: bool,
+}
+
+#[derive(Serialize)]
+pub struct Likes {
+    likes: i64,
+    liked: bool,
+}
+
+pub async fn like(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Like>,
+) -> ApiResult<Json<Likes>> {
+    app.database(move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        let email = account::signed_in(&tx, &headers)?;
+        let id = id.to_string();
+        let approved: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tree_photos WHERE id = ?1 AND status = 'approved')",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(ApiError::internal)?;
+        if !approved {
+            return Err(missing());
+        }
+        let sql = if input.liked {
+            "INSERT INTO tree_likes(photo_id, email) VALUES (?1, ?2) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM tree_likes WHERE photo_id = ?1 AND email = ?2"
+        };
+        tx.execute(sql, params![id, email])
+            .map_err(ApiError::internal)?;
+        let likes = tx
+            .query_row(
+                "SELECT COUNT(*) FROM tree_likes WHERE photo_id = ?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .map_err(ApiError::internal)?;
+        tx.commit().map_err(ApiError::internal)?;
+        Ok(Json(Likes {
+            likes,
+            liked: input.liked,
+        }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct Review {
+    approved: bool,
+    previous: ReviewStatus,
+    mask: Option<String>,
+}
+
+fn prepare_mask(encoded: &str) -> ApiResult<(Vec<u8>, f32)> {
+    let invalid = || ApiError::bad("Не удалось выделить ёлку. Можно опубликовать фото в витрине.");
+    let pixels = STANDARD.decode(encoded).map_err(|_| invalid())?;
+    if pixels.len() != (MASK_EDGE * MASK_EDGE) as usize {
+        return Err(invalid());
+    }
+    let (mut count, mut x_sum) = (0, 0);
+    for (index, &alpha) in pixels.iter().enumerate() {
+        if alpha >= 128 {
+            count += 1;
+            x_sum += index % MASK_EDGE as usize;
+        }
+    }
+    if count < pixels.len() / 100 || count > pixels.len() * 9 / 10 {
+        return Err(invalid());
+    }
+    let mut png = Vec::new();
+    let rgba: Vec<_> = pixels
+        .into_iter()
+        .flat_map(|alpha| [255, 255, 255, alpha])
+        .collect();
+    PngEncoder::new(&mut png)
+        .write_image(&rgba, MASK_EDGE, MASK_EDGE, image::ExtendedColorType::Rgba8)
+        .map_err(ApiError::internal)?;
+    Ok((png, x_sum as f32 / count as f32 / MASK_EDGE as f32))
+}
+
+async fn decode_mask(mask: Option<String>) -> ApiResult<Option<(Vec<u8>, f32)>> {
+    match mask {
+        Some(mask) => tokio::task::spawn_blocking(move || prepare_mask(&mask))
+            .await
+            .map_err(ApiError::internal)?
+            .map(Some),
+        None => Ok(None),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct HomeChoice {
+    pinned: bool,
+    mask: Option<String>,
+}
+
+pub async fn update_home(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<HomeChoice>,
+) -> ApiResult<Json<Featured>> {
+    app.database(move |db| moderator(db, &headers)).await?;
+    let mask = decode_mask(input.mask.filter(|_| input.pinned)).await?;
+    app.database(move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        let id = id.to_string();
+        let mut photo = home_photo(&tx, &id)?;
+        if input.pinned {
+            if let Some((png, focus)) = mask {
+                tx.execute(
+                    "UPDATE tree_photos SET mask = ?2, focus = ?3 WHERE id = ?1",
+                    params![id, png, focus],
+                )
+                .map_err(ApiError::internal)?;
+                photo.focus = Some(focus);
+            }
+            tx.execute(
+                "INSERT INTO tree_home_choice(slot, photo_id) VALUES (1, ?1)
+                 ON CONFLICT(slot) DO UPDATE SET photo_id = excluded.photo_id",
+                [&id],
+            )
+            .map_err(ApiError::internal)?;
+        } else {
+            tx.execute(
+                "DELETE FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1",
+                [&id],
+            )
+            .map_err(ApiError::internal)?;
+        }
+        photo.pinned = input.pinned;
+        tx.commit().map_err(ApiError::internal)?;
+        Ok(Json(photo))
+    })
+    .await
+}
+
+pub async fn review(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<Review>,
+) -> ApiResult<StatusCode> {
+    app.database(move |db| moderator(db, &headers)).await?;
+    let approved = input.approved;
+    let previous = input.previous.as_str();
+    let featured = decode_mask(input.mask.filter(|_| approved)).await?;
+    app.database(move |db| {
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        let (mask, focus) = featured.unzip();
+        let next = if approved { "approved" } else { "rejected" };
+        let id = id.to_string();
+        let email: String = tx
+            .query_row(
+                "UPDATE tree_photos SET status = ?2, mask = ?3, focus = ?4
+             WHERE id = ?1 AND status = ?5 AND status <> ?2 RETURNING email",
+                params![id, next, mask, focus, previous],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(ApiError::internal)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "Статус фотографии уже изменился. Обновите список.",
+                )
+            })?;
+        if !approved {
+            tx.execute(
+                "DELETE FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1",
+                [&id],
+            )
+            .map_err(ApiError::internal)?;
+        }
+        if notifications::allowed(&tx, &email, notifications::Kind::TreeReview)? {
+            let title = if approved {
+                "Фото ёлки опубликовано"
+            } else {
+                "Фото ёлки отклонено"
+            };
+            let detail = if approved {
+                "Ваше фото теперь видно в витрине ёлок."
+            } else {
+                "Ваше фото не показывается в витрине ёлок."
+            };
+            notifications::push(&tx, &email, title, detail, "/trees/mine")?;
+            chat_mail::enqueue(&tx, &email, &Notice::TreeReview { approved })?;
+        }
+        tx.commit().map_err(ApiError::internal)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_keeps_photo_coordinates() {
+        let mut pixels = vec![0; (MASK_EDGE * MASK_EDGE) as usize];
+        for row in pixels.chunks_exact_mut(MASK_EDGE as usize) {
+            row[160..240].fill(255);
+        }
+        let (png, focus) = prepare_mask(&STANDARD.encode(&pixels)).unwrap();
+        assert!((focus - 0.624).abs() < 0.005);
+        let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(decoded.get_pixel(159, 10).0[3], 0);
+        assert_eq!(decoded.get_pixel(160, 10).0[3], 255);
+        assert!(prepare_mask(&STANDARD.encode(vec![0; pixels.len()])).is_err());
+    }
+}

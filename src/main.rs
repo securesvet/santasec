@@ -6,6 +6,7 @@ mod game_links;
 mod mail;
 mod model;
 mod notifications;
+mod trees;
 
 use axum::{
     Json, Router,
@@ -850,6 +851,7 @@ async fn static_file(app: App, file: String) -> Response {
     {
         return StatusCode::NOT_FOUND.into_response();
     }
+    let compressed_cities = path == std::path::Path::new("assets/tree-cities.json.gz");
     let content_type = match path.extension().and_then(|ext| ext.to_str()) {
         Some("html") => "text/html; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -860,18 +862,35 @@ async fn static_file(app: App, file: String) -> Response {
         Some("svg") => "image/svg+xml",
         Some("txt") => "text/plain; charset=utf-8",
         Some("xml") => "application/xml; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("onnx") => "application/octet-stream",
+        Some("gz") if compressed_cities => "application/json",
         Some("woff2") => "font/woff2",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let result = tokio::task::spawn_blocking(move || fs::read(app.public.join(path))).await;
     match result {
-        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, content_type)], bytes).into_response(),
+        Ok(Ok(bytes)) => {
+            let mut response = ([(header::CONTENT_TYPE, content_type)], bytes).into_response();
+            if compressed_cities {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            response
+        }
         _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 async fn index(State(app): State<App>) -> Response {
     static_file(app, "index.html".into()).await
+}
+
+async fn tree_preview(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
+    app.database(move |db| trees::moderator(db, &headers))
+        .await?;
+    Ok(index(State(app)).await)
 }
 
 async fn health(State(app): State<App>) -> ApiResult<StatusCode> {
@@ -894,9 +913,12 @@ async fn file(State(app): State<App>, Path(file): Path<String>) -> Response {
 async fn response_headers(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let api = path.starts_with("/api/");
+    let tree_editor = matches!(path, "/trees/moderation" | "/trees/home");
+    let tree_preview = path == "/trees/preview";
     let private = api
         || path.starts_with("/game/")
         || path.starts_with("/avatars/")
+        || path.starts_with("/trees/")
         || matches!(
             path,
             "/create" | "/games" | "/login" | "/profile" | "/settings" | "/healthz" | "/privacy"
@@ -916,12 +938,18 @@ async fn response_headers(request: Request, next: Next) -> Response {
         ),
         (
             "content-security-policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            if tree_editor {
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            } else if tree_preview {
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
+            } else {
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            },
         ),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
-    if api {
+    if api || tree_preview {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
@@ -957,7 +985,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch(mail::SCHEMA)?;
     db.execute_batch(avatar::SCHEMA)?;
     chat_mail::initialize(&mut db)?;
-    db.execute_batch(notifications::SCHEMA)?;
+    notifications::initialize(&mut db)?;
+    db.execute_batch(trees::SCHEMA)?;
     let app = App {
         code_key: account::code_key(),
         db: Arc::new(Mutex::new(db)),
@@ -978,12 +1007,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/login", get(index))
         .route("/profile", get(index))
         .route("/settings", get(index))
+        .route("/trees", get(index))
+        .route("/trees/upload", get(index))
+        .route("/trees/mine", get(index))
+        .route("/trees/moderation", get(index))
+        .route("/trees/home", get(index))
+        .route("/trees/preview", get(tree_preview))
         .route("/avatars/{id}", get(avatar::file))
         .route("/privacy", get(index))
         .route("/api/games", post(create))
         .route("/api/game", get(view))
         .route("/api/game/resolve/{slug}/{mode}", get(account::resolve))
         .route("/api/stats", get(stats))
+        .route("/api/trees", get(trees::gallery))
+        .route("/api/trees/mine", get(trees::mine))
+        .route("/api/trees/moderation", get(trees::moderation))
+        .route("/api/trees/featured", get(trees::featured))
+        .route("/api/trees/{id}/photo", get(trees::photo))
+        .route("/api/trees/{id}/mask", get(trees::mask))
+        .route("/api/trees/{id}/like", post(trees::like))
+        .route(
+            "/api/trees/{id}/home",
+            get(trees::home)
+                .post(trees::update_home)
+                .layer(DefaultBodyLimit::max(trees::MAX_REVIEW_BODY)),
+        )
+        .route(
+            "/api/trees/upload",
+            post(trees::upload).layer(DefaultBodyLimit::max(trees::MAX_UPLOAD_BODY)),
+        )
+        .route(
+            "/api/trees/{id}/review",
+            post(trees::review).layer(DefaultBodyLimit::max(trees::MAX_REVIEW_BODY)),
+        )
         .route("/api/account", get(account::status))
         .route("/api/account/profile", post(account::update_profile))
         .route("/api/account/notifications", get(notifications::list))

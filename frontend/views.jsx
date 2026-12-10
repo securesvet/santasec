@@ -2,6 +2,7 @@ import { For, Index, Match, Show, Switch } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
+import { ModerateTrees, MyTrees, TreeGallery, TreeHomeEditor, TreeUpload } from './trees.jsx';
 
 const playPath = (state, panel) => gamePath(state.route.slug, 'play', panel);
 const managePath = (state, panel) => gamePath(state.route.slug, 'manage', panel);
@@ -246,6 +247,7 @@ function NotificationSettings(props) {
           <legend class="visually-hidden">Виды уведомлений</legend>
           <Check name="messages" checked={prefs().messages}>Новые сообщения</Check>
           <Check name="draws" checked={prefs().draws}>Проведение жеребьёвки</Check>
+          <Check name="tree_reviews" checked={prefs().tree_reviews}>Результаты модерации ёлок</Check>
         </fieldset>
         <div><Submit>Сохранить настройки</Submit></div>
       </Form>
@@ -670,10 +672,13 @@ const pages = {
     <Show when={props.state.status.href}><div class="single"><Link href={props.state.status.href}>{props.state.status.action}</Link></div></Show>
   </>,
   login: Login, profile: Profile, settings: NotificationSettings, create: Create, games: Games, join: Join, play: Play, manage: Manage,
+  trees: TreeGallery, 'trees/upload': TreeUpload, 'trees/mine': MyTrees, 'trees/moderation': ModerateTrees,
+  'trees/home': TreeHomeEditor,
   results: props => <PageHeading title={props.state.data.title} lead="Попросите организатора прислать вашу личную ссылку, чтобы открыть письмо." />,
   privacy: () => <><PageHeading title="Приватность" /><div class="panel single stack">
     <p>Для участия нужен вход по email. Созданные игры и игры, в которых вы участвуете, появляются в разделе «Мои игры».</p>
     <p>Отправляйте личное приглашение только адресату, которому оно предназначено. Адрес доставки видят ваш Тайный Санта и организатор, если в игре включена эта опция.</p>
+    <p>Одобренные фотографии ёлок, указанные город и страна видны всем. GPS считывается в браузере для подсказки города. Перед сохранением фото метаданные удаляются.</p>
   </div></>,
   packing: props => <><PageHeading title="Карточка сохранена" /><div class="single"><Motion markup={packingLetter(props.state.face)} /></div></>,
 };
@@ -711,6 +716,8 @@ export function AccountControls(props) {
       <nav id="profile-links" aria-label="Аккаунт">
         <a href={props.account?.email ? '/profile' : '/login'}>{props.account?.email ? 'Мой профиль' : 'Войти'}</a>
         <a href="/games">Мои игры</a><a href="/settings" hidden={!props.account?.email}>Настройки</a>
+        <Show when={props.account?.email}><a href="/trees/mine">Мои фото ёлок</a></Show>
+        <Show when={props.account?.tree_moderator}><a href="/trees/moderation">Модерация ёлок</a></Show>
       </nav>
     </details>
   </>;

@@ -1,6 +1,6 @@
 use crate::{ApiError, ApiResult, App, account, model::now};
 use axum::{Json, extract::State, http::HeaderMap};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -13,21 +13,37 @@ pub const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS notifications_email ON notifications(email, seen, id);
     CREATE TABLE IF NOT EXISTS notification_preferences (
         email TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
-        messages INTEGER NOT NULL, draws INTEGER NOT NULL
+        messages INTEGER NOT NULL, draws INTEGER NOT NULL, tree_reviews INTEGER NOT NULL DEFAULT 1
     );
 ";
+
+pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    let has_tree_reviews: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('notification_preferences') WHERE name = 'tree_reviews')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_tree_reviews {
+        tx.execute("ALTER TABLE notification_preferences ADD COLUMN tree_reviews INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    tx.commit()
+}
 
 pub enum Kind {
     Message,
     Draw,
     Invitation,
+    TreeReview,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Serialize)]
 pub struct Preferences {
     enabled: bool,
     messages: bool,
     draws: bool,
+    tree_reviews: bool,
 }
 
 impl Default for Preferences {
@@ -36,6 +52,7 @@ impl Default for Preferences {
             enabled: true,
             messages: true,
             draws: true,
+            tree_reviews: true,
         }
     }
 }
@@ -47,18 +64,20 @@ pub fn allowed(db: &Connection, email: &str, kind: Kind) -> ApiResult<bool> {
             Kind::Message => settings.messages,
             Kind::Draw => settings.draws,
             Kind::Invitation => true,
+            Kind::TreeReview => settings.tree_reviews,
         })
 }
 
 fn preferences(db: &Connection, email: &str) -> ApiResult<Preferences> {
     db.query_row(
-        "SELECT enabled, messages, draws FROM notification_preferences WHERE email = ?1",
+        "SELECT enabled, messages, draws, tree_reviews FROM notification_preferences WHERE email = ?1",
         [email],
         |r| {
             Ok(Preferences {
                 enabled: r.get(0)?,
                 messages: r.get(1)?,
                 draws: r.get(2)?,
+                tree_reviews: r.get(3)?,
             })
         },
     )
@@ -75,19 +94,29 @@ pub async fn settings(State(app): State<App>, headers: HeaderMap) -> ApiResult<J
     .await
 }
 
+#[derive(Deserialize)]
+pub struct PreferenceUpdate {
+    enabled: bool,
+    messages: bool,
+    draws: bool,
+    tree_reviews: Option<bool>,
+}
+
 pub async fn update_settings(
     State(app): State<App>,
     headers: HeaderMap,
-    Json(input): Json<Preferences>,
+    Json(input): Json<PreferenceUpdate>,
 ) -> ApiResult<Json<Preferences>> {
     app.database(move |db| {
         let email = account::signed_in(db, &headers)?;
         db.execute(
-            "INSERT INTO notification_preferences (email, enabled, messages, draws) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(email) DO UPDATE SET enabled = excluded.enabled, messages = excluded.messages, draws = excluded.draws",
-            params![email, input.enabled, input.messages, input.draws],
+            "INSERT INTO notification_preferences (email, enabled, messages, draws, tree_reviews)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 1))
+             ON CONFLICT(email) DO UPDATE SET enabled = excluded.enabled, messages = excluded.messages,
+                draws = excluded.draws, tree_reviews = COALESCE(?5, tree_reviews)",
+            params![email, input.enabled, input.messages, input.draws, input.tree_reviews],
         ).map_err(ApiError::internal)?;
-        Ok(Json(input))
+        preferences(db, &email).map(Json)
     }).await
 }
 
