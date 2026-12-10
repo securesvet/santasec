@@ -107,6 +107,11 @@ function preview(photo, mask) {
   context.drawImage(photo, 0, 0, width, height);
   context.globalCompositeOperation = 'destination-in';
   context.drawImage(mask, 0, 0, width, height);
+  const pixels = context.getImageData(0, 0, width, height);
+  for (let index = 3; index < pixels.data.length; index += 4) {
+    pixels.data[index] = pixels.data[index] >= 128 ? 255 : 0;
+  }
+  context.putImageData(pixels, 0, 0);
   return context.canvas.toDataURL('image/webp', .94);
 }
 

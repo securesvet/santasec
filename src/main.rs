@@ -3,7 +3,9 @@ mod avatar;
 mod chat_mail;
 mod draw;
 mod game_links;
+mod html;
 mod mail;
+mod metrika;
 mod model;
 mod notifications;
 mod tree_image;
@@ -12,9 +14,9 @@ mod trees;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use draw::{Id, Pairs};
@@ -888,6 +890,23 @@ async fn index(State(app): State<App>) -> Response {
     static_file(app, "index.html".into()).await
 }
 
+async fn index_html(app: &App) -> ApiResult<String> {
+    let path = app.public.join("index.html");
+    tokio::task::spawn_blocking(move || fs::read_to_string(path))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)
+}
+
+async fn home_document(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> ApiResult<Html<String>> {
+    let html = index_html(&app).await?;
+    Ok(Html(metrika::install(&html, &headers, &uri)))
+}
+
 async fn tree_preview(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
     app.database(move |db| trees::moderator(db, &headers))
         .await?;
@@ -916,10 +935,11 @@ async fn response_headers(request: Request, next: Next) -> Response {
     let api = path.starts_with("/api/");
     let tree_editor = matches!(path, "/trees/moderation" | "/trees/home");
     let tree_preview = path == "/trees/preview";
+    let metrika_page = metrika::public_page(path);
     let private = api
         || path.starts_with("/game/")
         || path.starts_with("/avatars/")
-        || path.starts_with("/trees/")
+        || (path.starts_with("/trees/") && path != "/trees/")
         || matches!(
             path,
             "/create" | "/games" | "/login" | "/profile" | "/settings" | "/healthz" | "/privacy"
@@ -939,7 +959,9 @@ async fn response_headers(request: Request, next: Next) -> Response {
         ),
         (
             "content-security-policy",
-            if tree_editor {
+            if metrika_page {
+                metrika::PUBLIC_CSP
+            } else if tree_editor {
                 "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
             } else if tree_preview {
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
@@ -987,7 +1009,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch(avatar::SCHEMA)?;
     chat_mail::initialize(&mut db)?;
     notifications::initialize(&mut db)?;
-    db.execute_batch(trees::SCHEMA)?;
+    trees::initialize(&mut db)?;
     let app = App {
         code_key: account::code_key(),
         db: Arc::new(Mutex::new(db)),
@@ -997,7 +1019,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(chat_mail::deliver(app.clone()));
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let router = Router::new()
-        .route("/", get(index))
+        .route("/", get(home_document))
         .route("/index.html", get(|| async { Redirect::permanent("/") }))
         .route("/healthz", get(health))
         .route("/create", get(index))
@@ -1008,7 +1030,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/login", get(index))
         .route("/profile", get(index))
         .route("/settings", get(index))
-        .route("/trees", get(index))
+        .route("/trees", get(trees::gallery_document))
+        .route("/trees/", get(|| async { Redirect::permanent("/trees") }))
         .route("/trees/upload", get(index))
         .route("/trees/mine", get(index))
         .route("/trees/moderation", get(index))

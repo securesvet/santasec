@@ -31,6 +31,7 @@ function TreeHeading(props) {
   return <header classList={{ 'page-head': true, wide: props.wide }}>
     <a class="crumb" href={props.back || '/trees'}>{props.back === '/' ? 'На главную' : 'Витрина ёлок'}</a>
     <h1>{props.title}</h1>
+    <Show when={props.lead}><p class="lede">{props.lead}</p></Show>
     <Show when={props.actions}><nav class="actions tree-toolbar" aria-label="Витрина ёлок">{props.actions}</nav></Show>
   </header>;
 }
@@ -63,10 +64,10 @@ function PhotoCard(props) {
   </article>;
 }
 
-function usePhotoPage(path) {
-  const [items, setItems] = createSignal([]);
-  const [next, setNext] = createSignal(null);
-  const [loading, setLoading] = createSignal(true);
+function usePhotoPage(path, initial) {
+  const [items, setItems] = createSignal(initial?.items || []);
+  const [next, setNext] = createSignal(initial?.next ?? null);
+  const [loading, setLoading] = createSignal(!initial);
   const [error, setError] = createSignal('');
 
   async function load(append = false) {
@@ -138,9 +139,9 @@ function GalleryPhoto(props) {
 }
 
 export function TreeGallery(props) {
-  const page = usePhotoPage('');
+  const page = usePhotoPage('', props.state.galleryPage);
   return <>
-    <TreeHeading title="Витрина ёлок" back="/" wide actions={<>
+    <TreeHeading title="Витрина ёлок" back="/" wide lead="Фотографии новогодних ёлок от участников «Тайного Санты»." actions={<>
       <ActionLink href="/trees/upload" primary>Добавить свою ёлку</ActionLink>
       <Show when={props.state.account?.email}><ActionLink href="/trees/mine">Мои фото</ActionLink></Show>
       <Show when={props.state.account?.tree_moderator}><ActionLink href="/trees/moderation">Модерация</ActionLink></Show>

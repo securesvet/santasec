@@ -39,7 +39,7 @@ docker run -d --name santasec --restart unless-stopped \
 
 Параметры SMTP передаются контейнеру при запуске. SQLite хранится в томе `santasec-data`, который нужно подключать при обновлении контейнера. Docker проверяет готовность приложения через `/healthz`. Для локального запуска в Docker задайте `PUBLIC_URL=http://127.0.0.1:8080/`.
 
-Для поисковых систем основным адресом сайта задан `https://santasec.ru/`. При переносе на другой домен обновите абсолютные адреса в `public/index.html`, `public/robots.txt` и `public/sitemap.xml`.
+Главная и витрина ёлок отдаются поисковым роботам в HTML со своими каноническими адресами. Обе страницы перечислены в `/sitemap.xml`. При переносе на другой домен обновите абсолютные адреса в `public/index.html`, `public/robots.txt`, `public/sitemap.xml` и в метаданных витрины в `src/trees.rs`.
 
 ## Почта NetAngels
 

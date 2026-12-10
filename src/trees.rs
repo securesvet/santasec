@@ -1,11 +1,12 @@
 use crate::{
-    ApiError, ApiResult, App, account, chat_mail, mail::Notice, notifications, tree_image,
+    ApiError, ApiResult, App, account, chat_mail, html::escape_html, index_html, mail::Notice,
+    metrika, notifications, tree_image,
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, header},
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{Html, IntoResponse},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{
@@ -13,7 +14,7 @@ use image::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
+use std::{fmt::Write, io::Cursor};
 use uuid::Uuid;
 
 pub const MAX_UPLOAD_BODY: usize = 2 * 1024 * 1024;
@@ -21,6 +22,7 @@ pub const MAX_REVIEW_BODY: usize = 150_000;
 const PHOTO_EDGE: u32 = 1600;
 const MASK_EDGE: u32 = 320;
 const PAGE_SIZE: usize = 18;
+const FOREGROUND_VERSION: i64 = 2;
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS tree_photos (
@@ -42,9 +44,27 @@ pub const SCHEMA: &str = "
     );
     CREATE TABLE IF NOT EXISTS tree_foregrounds (
         photo_id TEXT PRIMARY KEY REFERENCES tree_photos(id) ON DELETE CASCADE,
-        webp BLOB NOT NULL
+        webp BLOB NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1
     );
 ";
+
+pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    let versioned: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tree_foregrounds') WHERE name = 'version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !versioned {
+        tx.execute(
+            "ALTER TABLE tree_foregrounds ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
+    tx.commit()
+}
 
 pub fn is_moderator(email: &str) -> bool {
     email.eq_ignore_ascii_case("mursvyats@gmail.com")
@@ -265,6 +285,95 @@ pub async fn gallery(
     .await
 }
 
+const GALLERY_HEAD: &str = r#"
+  <title>Витрина новогодних ёлок · Тайный Санта</title>
+  <meta name="description" content="Фотографии новогодних ёлок от участников Тайного Санты. Посмотрите, как украшают ёлки в разных городах, и добавьте свою фотографию.">
+  <link rel="canonical" href="https://santasec.ru/trees">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Тайный Санта">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:url" content="https://santasec.ru/trees">
+  <meta property="og:title" content="Витрина новогодних ёлок · Тайный Санта">
+  <meta property="og:description" content="Фотографии новогодних ёлок от участников Тайного Санты.">
+  <meta property="og:image" content="https://santasec.ru/assets/share.jpg">
+  <meta property="og:image:alt" content="Новогодняя ёлка у Дома Севастьянова в Екатеринбурге">
+  <meta name="twitter:card" content="summary_large_image">
+"#;
+
+pub async fn gallery_document(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> ApiResult<Html<String>> {
+    let gallery = app
+        .database(|db| page(db, None, None, Some(ReviewStatus::Approved), None))
+        .await?;
+    let template = index_html(&app).await?;
+    let html = render_gallery(&template, &gallery.0)?;
+    Ok(Html(metrika::install(&html, &headers, &uri)))
+}
+
+fn render_gallery(template: &str, page: &PhotoPage) -> ApiResult<String> {
+    let (beginning, head) = template
+        .split_once("<!-- page-seo -->")
+        .ok_or_else(|| ApiError::internal("Missing page metadata marker"))?;
+    let (_, body) = head
+        .split_once("<!-- /page-seo -->")
+        .ok_or_else(|| ApiError::internal("Missing closing page metadata marker"))?;
+    let data = serde_json::to_string(page)
+        .map_err(ApiError::internal)?
+        .replace('<', "\\u003c");
+    let mut gallery = String::from(
+        r#"<main id="app" class="app wrap" tabindex="-1">
+        <header class="page-head wide">
+          <a class="crumb" href="/">На главную</a>
+          <h1>Витрина ёлок</h1>
+          <p class="lede">Фотографии новогодних ёлок от участников «Тайного Санты».</p>
+          <nav class="actions tree-toolbar" aria-label="Витрина ёлок">
+            <a class="btn btn-primary" href="/trees/upload">Добавить свою ёлку</a>
+          </nav>
+        </header>"#,
+    );
+    if page.items.is_empty() {
+        gallery.push_str(
+            r#"<p class="tree-empty">Здесь появятся ёлки, которые прошли модерацию.</p>"#,
+        );
+    } else {
+        gallery.push_str(r#"<div class="tree-grid">"#);
+        for item in &page.items {
+            let city = escape_html(&item.city);
+            let id = escape_html(&item.id);
+            write!(gallery,
+                r#"<article class="tree-photo-card">
+                     <a class="tree-photo-link" href="/api/trees/{id}/photo">
+                       <img src="/api/trees/{id}/photo" alt="Новогодняя ёлка · {city}" width="{}" height="{}" loading="lazy" decoding="async">
+                     </a>
+                     <div class="tree-photo-caption"><h2>{city}</h2></div>
+                   </article>"#, item.width, item.height,
+            ).map_err(ApiError::internal)?;
+        }
+        gallery.push_str("</div>");
+    }
+    write!(
+        gallery,
+        r#"<script type="application/json" id="tree-gallery-data">{data}</script></main>"#
+    )
+    .map_err(ApiError::internal)?;
+    let (header, landing) = body
+        .split_once("<main id=\"home\">")
+        .ok_or_else(|| ApiError::internal("Missing landing page container"))?;
+    let (_, after_landing) = landing
+        .split_once("</main>")
+        .ok_or_else(|| ApiError::internal("Missing end of landing page container"))?;
+    let (between, footer) = after_landing
+        .split_once(r#"<main id="app" class="app wrap ym-hide-content ym-disable-clickmap" hidden tabindex="-1"></main>"#)
+        .ok_or_else(|| ApiError::internal("Missing application container"))?;
+    let header = header.replacen("<body>", "<body class=\"in-app\">", 1);
+    Ok(format!(
+        r#"{beginning}{GALLERY_HEAD}{header}<main id="home" hidden></main>{between}{gallery}{footer}"#
+    ))
+}
+
 pub async fn mine(
     State(app): State<App>,
     headers: HeaderMap,
@@ -415,8 +524,8 @@ pub async fn foreground(
     let source = app.database(move |db| {
         let cached = db.query_row(
             "SELECT f.webp FROM tree_foregrounds f JOIN tree_photos p ON p.id = f.photo_id
-             WHERE p.id = ?1 AND p.status = 'approved'",
-            [&key],
+             WHERE p.id = ?1 AND p.status = 'approved' AND f.version = ?2",
+            params![key, FOREGROUND_VERSION],
             |row| row.get(0),
         ).optional().map_err(ApiError::internal)?;
         if let Some(webp) = cached {
@@ -438,10 +547,10 @@ pub async fn foreground(
             .map_err(ApiError::internal)??;
             app.database(move |db| {
                 let inserted = db.execute(
-                    "INSERT INTO tree_foregrounds(photo_id, webp)
-                     SELECT id, ?2 FROM tree_photos WHERE id = ?1 AND status = 'approved' AND mask = ?3
-                     ON CONFLICT(photo_id) DO UPDATE SET webp = excluded.webp",
-                    params![id, webp, mask],
+                    "INSERT INTO tree_foregrounds(photo_id, webp, version)
+                     SELECT id, ?2, ?4 FROM tree_photos WHERE id = ?1 AND status = 'approved' AND mask = ?3
+                     ON CONFLICT(photo_id) DO UPDATE SET webp = excluded.webp, version = excluded.version",
+                    params![id, webp, mask, FOREGROUND_VERSION],
                 ).map_err(ApiError::internal)?;
                 if inserted == 0 { return Err(missing()); }
                 Ok(webp)
@@ -670,6 +779,33 @@ pub async fn review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_gallery_has_its_own_canonical_and_safe_photo_text() {
+        let template = include_str!("../public/index.html");
+        let page = PhotoPage {
+            items: vec![PhotoItem {
+                id: Uuid::nil().to_string(),
+                city: "Город <район> & область".to_owned(),
+                country: "RU".to_owned(),
+                width: 640,
+                height: 480,
+                status: "approved".to_owned(),
+                featured: false,
+                pinned: false,
+                likes: 0,
+                liked: false,
+            }],
+            next: None,
+        };
+        let html = render_gallery(template, &page).unwrap();
+        assert!(html.contains(r#"<link rel="canonical" href="https://santasec.ru/trees">"#));
+        assert_eq!(html.matches("rel=\"canonical\"").count(), 1);
+        assert!(html.contains("Город &lt;район&gt; &amp; область"));
+        assert!(!html.contains("<район>"));
+        assert!(html.contains("id=\"tree-gallery-data\""));
+        assert!(!html.contains("id=\"hero-title\""));
+    }
 
     #[test]
     fn mask_keeps_photo_coordinates() {

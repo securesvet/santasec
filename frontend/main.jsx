@@ -9,13 +9,19 @@ import { portrait, uploadPortrait, playReveal, playPack, stormTransition } from 
 const home = document.querySelector('#home');
 const app = document.querySelector('#app');
 const toast = document.querySelector('#toast');
-const [screen, setScreen] = createSignal({ name: 'status', status: { title: '' } });
+const initialGallery = document.querySelector('#tree-gallery-data');
+const galleryPage = initialGallery ? JSON.parse(initialGallery.textContent) : null;
+const galleryTitle = document.title;
+const [screen, setScreen] = createSignal(galleryPage
+  ? { name: 'trees', galleryPage, signIn: requireLogin }
+  : { name: 'status', status: { title: '' } });
 const [chatView, setChatView] = createSignal({});
 const [headerAccount, setHeaderAccount] = createSignal();
 const [alerts, setAlerts] = createSignal({ items: [], unread: 0 });
 const controls = document.querySelector('.topbar-account');
 controls.replaceChildren();
 mountSolid(() => <AccountControls account={headerAccount()} alerts={alerts()} />, controls);
+if (galleryPage) app.replaceChildren();
 mountSolid(() => <Screen state={screen()} messages={chatView()} />, app);
 const gamesKey = 'santasec-games';
 const pendingLoginKey = 'santasec-pending-login';
@@ -207,7 +213,7 @@ async function navigate(initial = false) {
     loginChallenge = name === 'login' ? pendingLogin() : null;
     loginEmail = loginChallenge?.email || '';
     loginRetry = loginChallenge && { email: loginChallenge.email, until: loginChallenge.retryAt };
-    showStatus({ title: 'Загрузка…' });
+    if (name !== 'trees' || !galleryPage) showStatus({ title: 'Загрузка…' });
     try {
       const session = await accountRequest();
       if (generation !== current) return;
@@ -219,7 +225,8 @@ async function navigate(initial = false) {
       if (generation !== current) return;
     } catch (error) {
       if (generation === current) {
-        showStatus({title:'Не удалось загрузить аккаунт', lead:errorText(error),
+        if (name === 'trees' && galleryPage) render();
+        else showStatus({title:'Не удалось загрузить аккаунт', lead:errorText(error),
           action:'Повторить', href:location.pathname + location.hash});
       }
       return;
@@ -294,12 +301,12 @@ function render() {
     .map(item => ({ ...item, href: item.href.startsWith('/') ? item.href : '/' + item.href })) : [];
   if (['create', 'games', 'manage', 'play', 'join', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
     setScreen({ name: route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
-      loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], signIn: requireLogin });
+      loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], galleryPage, signIn: requireLogin });
   } else {
     showStatus({ title: 'Страница не найдена' });
   }
   const title = app.querySelector('h1')?.textContent;
-  document.title = title ? title + ' · Тайный Санта' : 'Тайный Санта';
+  document.title = route.name === 'trees' && galleryPage ? galleryTitle : title ? title + ' · Тайный Санта' : 'Тайный Санта';
   if (contacts.length) loadChat();
   updateLoginCooldown();
 }
@@ -902,8 +909,9 @@ document.addEventListener('visibilitychange', loadChat);
 setInterval(loadChat, 4500);
 setInterval(loadNotifications, 20_000);
 setInterval(refreshRoster, 5500);
-const showTree = startHero(document.querySelector('.hero'));
-if (location.pathname === '/trees/preview') {
+const hero = document.querySelector('.hero');
+const showTree = hero && startHero(hero);
+if (location.pathname === '/trees/preview' && showTree) {
   previewTreeInFrame(showTree);
   loadSantaCount();
 } else {

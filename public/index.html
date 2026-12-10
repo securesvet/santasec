@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Бесплатная жеребьёвка Тайного Санты для семьи, друзей и коллег. Создайте игру, пригласите участников и обменяйтесь подарками.">
   <meta name="theme-color" content="#101f1b">
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
+  <!-- page-seo -->
+  <meta name="description" content="Проведите бесплатную жеребьёвку Тайного Санты для друзей, семьи или коллег. Укажите бюджет, поделитесь пожеланиями и узнайте, кому дарить подарок.">
   <meta property="og:type" content="website">
   <link rel="canonical" href="https://santasec.ru/">
   <meta property="og:site_name" content="Тайный Санта">
@@ -23,6 +24,7 @@
   <script type="application/ld+json">
     {"@context":"https://schema.org","@type":"WebSite","name":"Тайный Санта","url":"https://santasec.ru/","inLanguage":"ru"}
   </script>
+  <!-- /page-seo -->
   <link rel="icon" href="/assets/santa-hat.png" type="image/png">
   <link rel="stylesheet" href="/assets/fonts.css">
   <link rel="stylesheet" href="/assets/gabriela.css">
@@ -32,11 +34,13 @@
   <link rel="stylesheet" href="/game.css">
   <link rel="stylesheet" href="/trees.css">
   <script src="/assets/enter.js"></script>
+  <!-- metrika-script -->
   <script type="module" src="/ui/app.js"></script>
   <script type="module" src="/assets/taste/motion/motion.js"></script>
   <script type="module" src="/assets/taste/moments/moments.js"></script>
 </head>
 <body>
+  <!-- metrika-pixel -->
   <header class="nav topbar">
     <div class="wrap topbar-inner">
       <a class="skip-link" href="#content">Перейти к содержанию</a>
@@ -45,7 +49,7 @@
         <a href="/trees">Витрина ёлок</a>
         <a href="/games">Мои игры</a>
       </nav>
-      <div class="topbar-account nav-games">
+      <div class="topbar-account nav-games ym-hide-content ym-disable-clickmap">
         <details class="notification-menu" hidden>
           <summary aria-label="Уведомления"><span aria-hidden="true">🔔</span><span class="notification-count" hidden></span></summary>
           <div class="notification-panel">
@@ -112,6 +116,7 @@
       <div class="wrap how-grid">
         <div>
           <h2 id="how-title">Как играть</h2>
+        <p class="how-intro">В «Тайном Санте» каждый участник готовит подарок одному человеку, которого определяет жеребьёвка. Кто подарил подарок, можно раскрыть на встрече или оставить сюрпризом.</p>
           <ol class="steps">
             <li><h3>Соберите участников</h3><p>Создайте игру, укажите бюджет и дату. Отправьте приглашение в общий чат.</p></li>
             <li><h3>Поделитесь пожеланиями</h3><p>Участники заполнят свои карточки и поделятся идеями для подарка.</p></li>
@@ -140,7 +145,8 @@
           <details><summary>Как войти в игру?</summary><p>Откройте приглашение и войдите по коду из письма. Игра появится в разделе «Мои игры».</p></details>
           <details><summary>Сколько человек могут играть?</summary><p>От двух до двухсот. Для круговой жеребьёвки соберите хотя бы троих, чтобы участники не вытянули друг друга.</p></details>
           <details><summary>Кто увидит результаты?</summary><p>Участник по личной ссылке увидит своего подопечного. Организатор сможет открыть пары отдельным действием.</p></details>
-          <details><summary>Как вернуться к моей игре?</summary><p>Откройте личную ссылку или войдите по email, чтобы увидеть сохранённые игры и приглашения в разделе «Мои игры».</p></details>
+          <details><summary>Как провести жеребьёвку Тайного Санты онлайн?</summary><p>Создайте игру и отправьте ссылку участникам. Когда все вступят, проведите жеребьёвку. Участники увидят имя своего подопечного и его пожелания в личной карточке.</p></details>
+          <details><summary>Можно ли играть из разных городов?</summary><p>Да. Договоритесь о сроках и доставке заранее. Если организатор включит сбор адресов, адрес для отправки увидит Тайный Санта подопечного.</p></details>
         </div>
       </div>
     </section>
@@ -153,7 +159,7 @@
     <img class="figure-gifts" src="/assets/holiday-gifts.png" alt="" loading="lazy">
     <img class="figure-candy" src="/assets/holiday-candy.png" alt="" loading="lazy">
   </div>
-  <main id="app" class="app wrap" hidden tabindex="-1"></main>
+  <main id="app" class="app wrap ym-hide-content ym-disable-clickmap" hidden tabindex="-1"></main>
   <footer class="closing site-footer">
     <div class="wrap">
       <div class="close-content">

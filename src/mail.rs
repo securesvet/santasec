@@ -1,4 +1,4 @@
-use crate::{ApiError, ApiResult, notifications::Kind};
+use crate::{ApiError, ApiResult, html::escape_html, notifications::Kind};
 use axum::http::StatusCode;
 use lettre::{
     Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
@@ -82,15 +82,6 @@ struct RichBody {
 
 const AVATAR_CID: &str = "sender-avatar@santasec.ru";
 const SETTINGS_PROMPT: &str = "Хотите отключить уведомление?";
-
-fn escape_html(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
 
 fn avatar_text(avatar: &str, name: &str) -> String {
     match avatar {

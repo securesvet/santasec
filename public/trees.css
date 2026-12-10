@@ -87,9 +87,6 @@
 .hero[data-featured-tree] {
   --scene-shade: linear-gradient(90deg, #0b171497, #0b171441 65%), linear-gradient(0deg, #0b1714ce, transparent 62%);
 }
-.hero[data-featured-tree] .hero-countdown {
-  text-shadow: 0 1px 18px #0b171484;
-}
 .hero-tree-credit {
   display: flex;
   align-items: center;
