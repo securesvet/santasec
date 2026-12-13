@@ -497,21 +497,21 @@ function HomePhoto() {
     try {
       const saved = await api(path);
       setPhoto(saved);
-      if (saved.focus === null) prepare();
+      if (!saved.pinned && saved.focus === null) prepare();
     } catch (problem) {
       setError(problem.message);
     }
   });
 
-  async function save(pinned) {
+  async function save(pinned, useDefault = false) {
     setSaving(true);
     setNotice('');
     setError('');
     try {
-      const saved = await api(path, { pinned, mask: pinned ? draft()?.mask : undefined });
+      const saved = await api(path, { pinned, use_default: useDefault, mask: pinned ? draft()?.mask : undefined });
       setDraft(null);
       setPhoto(saved);
-      setNotice(pinned ? 'Ёлка закреплена на главной.' : 'Смена ёлок на главной включена.');
+      setNotice(pinned ? 'Ёлка закреплена на главной.' : useDefault ? 'На главной снова стандартное фото.' : 'Смена ёлок на главной включена.');
     } catch (problem) {
       setError(problem.message);
     } finally {
@@ -534,6 +534,7 @@ function HomePhoto() {
             </button>
           </Show>
           <Show when={photo().pinned}>
+            <button type="button" class="btn btn-quiet btn-danger" disabled={saving()} onClick={() => save(false, true)}>Убрать с главной</button>
             <button type="button" class="btn btn-secondary" disabled={busy()} onClick={() => save(false)}>Вернуть смену ёлок</button>
             <a class="btn btn-quiet" href="/" target="_blank" rel="noopener">Открыть главную</a>
           </Show>

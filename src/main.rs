@@ -936,6 +936,10 @@ async fn home_document(
     uri: Uri,
 ) -> ApiResult<Html<String>> {
     let html = index_html(&app).await?;
+    let html = match app.database(|db| trees::pinned_home_photo(db)).await {
+        Ok(Some(photo)) => trees::render_home_photo(&html, &photo)?,
+        _ => html,
+    };
     Ok(Html(metrika::install(&html, &headers, &uri)))
 }
 
@@ -964,6 +968,7 @@ async fn file(State(app): State<App>, Path(file): Path<String>) -> Response {
 
 async fn response_headers(request: Request, next: Next) -> Response {
     let path = request.uri().path();
+    let home_page = path == "/";
     let api = path.starts_with("/api/");
     let tree_editor = matches!(path, "/trees/moderation" | "/trees/home");
     let tree_preview = path == "/trees/preview";
@@ -1008,6 +1013,8 @@ async fn response_headers(request: Request, next: Next) -> Response {
     }
     if api || tree_preview {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if home_page {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     } else if cache_spruce {
         headers.insert(
             header::CACHE_CONTROL,

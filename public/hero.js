@@ -229,6 +229,49 @@ async function loadFeaturedTree(showTree) {
   }
 }
 
+function initializePinnedTree(hero, picture, setForeground, loadDefaultForeground) {
+  const background = picture.querySelector('img');
+  const credit = hero.querySelector('[data-hero-tree-credit]');
+  const country = new Intl.DisplayNames(['ru'], { type: 'region' }).of(picture.dataset.country);
+  credit.textContent += ', ' + country;
+  background.alt = 'Новогодняя ёлка из витрины · ' + credit.textContent;
+  const focus = Number(picture.dataset.focus);
+  if (Number.isFinite(focus)) setForeground(null, focus);
+  const flat = matchMedia(flatTreeHero);
+
+  function loadForeground() {
+    if (flat.matches || !Number.isFinite(focus)) return;
+    flat.removeEventListener('change', loadForeground);
+    loadImage(`/api/trees/${picture.dataset.homePhoto}/foreground`).then(image => {
+      if (hero.hasAttribute('data-featured-tree')) setForeground(image, focus);
+    }).catch(() => undefined);
+  }
+
+  function restoreDefault() {
+    const fallback = hero.querySelector('template[data-hero-fallback]').content.querySelector('picture');
+    const image = fallback.querySelector('img');
+    flat.removeEventListener('change', loadForeground);
+    hero.removeAttribute('data-featured-tree');
+    credit.hidden = true;
+    background.width = image.width;
+    background.height = image.height;
+    background.alt = image.alt;
+    picture.prepend(fallback.querySelector('source').cloneNode(true));
+    background.src = image.getAttribute('src');
+    setForeground(null);
+    flat.addEventListener('change', loadDefaultForeground);
+    loadDefaultForeground();
+  }
+
+  if (background.complete && !background.naturalWidth) {
+    restoreDefault();
+  } else {
+    background.addEventListener('error', restoreDefault, { once: true });
+    flat.addEventListener('change', loadForeground);
+    loadForeground();
+  }
+}
+
 export function startHero(hero) {
   showCountdown(hero.querySelector('[data-new-year]'));
   const setForeground = enableTreeDepth(hero);
@@ -246,9 +289,14 @@ export function startHero(hero) {
         if (!hero.hasAttribute('data-featured-tree')) setForeground(image);
       }).catch(() => undefined);
     }
-    flat.addEventListener('change', loadDefaultForeground);
-    loadDefaultForeground();
-    loadFeaturedTree(showTree);
+    const scene = hero.querySelector('.hero-scene');
+    if (scene.dataset.homePhoto) {
+      initializePinnedTree(hero, scene, setForeground, loadDefaultForeground);
+    } else {
+      flat.addEventListener('change', loadDefaultForeground);
+      loadDefaultForeground();
+      loadFeaturedTree(showTree);
+    }
   }
   return showTree;
 }

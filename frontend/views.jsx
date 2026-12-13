@@ -619,6 +619,15 @@ function ChatPortrait(props) {
   </Show>;
 }
 
+const chatDay = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+
+function localDay(at) {
+  const date = new Date(at * 1000);
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
 function Messages(props) {
   return <Switch>
     <Match when={props.messages.error}>{props.messages.error}</Match>
@@ -628,10 +637,17 @@ function Messages(props) {
       </div>
     </Match>
     <Match when={!props.messages.items.length}><Empty>Сообщений пока нет.</Empty></Match>
-    <Match when={true}><Index each={props.messages.items}>{message => {
+    <Match when={true}><Index each={props.messages.items}>{(message, index) => {
       const face = () => message().mine ? props.mine : props.contact;
       const status = () => message().read ? 'Прочитано' : 'Отправлено';
-      return <article class="chat-line" classList={{ mine: message().mine }}>
+      const day = () => localDay(message().at);
+      const firstForDay = () => {
+        const previous = props.messages.items?.[index - 1];
+        return !previous || day() !== localDay(previous.at);
+      };
+      return <>
+        <Show when={firstForDay()}><time class="chat-day" datetime={day()}>{chatDay.format(message().at * 1000)}</time></Show>
+        <article class="chat-line" classList={{ mine: message().mine }}>
         <Show when={face()}><ChatPortrait contact={face()} /></Show>
         <div class="chat-message">
           <Show when={message().image}>{image => {
@@ -650,7 +666,8 @@ function Messages(props) {
             </span>
           </Show></div>
         </div>
-      </article>;
+        </article>
+      </>;
     }}</Index></Match>
   </Switch>;
 }

@@ -38,6 +38,7 @@ pub const SCHEMA: &str = "
         slot INTEGER PRIMARY KEY CHECK(slot = 1),
         photo_id TEXT NOT NULL REFERENCES tree_photos(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS tree_home_default (slot INTEGER PRIMARY KEY CHECK(slot = 1));
     CREATE TABLE IF NOT EXISTS tree_foregrounds (
         photo_id TEXT PRIMARY KEY REFERENCES tree_photos(id) ON DELETE CASCADE,
         webp BLOB NOT NULL,
@@ -366,6 +367,8 @@ pub struct Featured {
     country: String,
     focus: Option<f32>,
     pinned: bool,
+    width: u32,
+    height: u32,
 }
 
 fn featured_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Featured> {
@@ -375,6 +378,8 @@ fn featured_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Featured> {
         country: row.get(2)?,
         focus: row.get(3)?,
         pinned: row.get(4)?,
+        width: row.get(5)?,
+        height: row.get(6)?,
     })
 }
 
@@ -389,9 +394,11 @@ pub async fn featured(
 ) -> ApiResult<Json<Option<Featured>>> {
     app.database(move |db| {
         db.query_row(
-            "SELECT p.id, p.city, p.country, p.focus, h.photo_id IS NOT NULL
+            "SELECT p.id, p.city, p.country, p.focus, h.photo_id IS NOT NULL, p.width, p.height
              FROM tree_photos p LEFT JOIN tree_home_choice h ON h.slot = 1 AND h.photo_id = p.id
-             WHERE p.status = 'approved' AND (h.photo_id IS NOT NULL OR p.mask IS NOT NULL)
+             WHERE p.status = 'approved' AND (h.photo_id IS NOT NULL OR (
+                 p.mask IS NOT NULL AND NOT EXISTS(SELECT 1 FROM tree_home_default WHERE slot = 1)
+             ))
              ORDER BY (h.photo_id IS NOT NULL) DESC, (p.id = ?1), RANDOM() LIMIT 1",
             [query.previous.map(|id| id.to_string())],
             featured_row,
@@ -406,7 +413,7 @@ pub async fn featured(
 fn home_photo(db: &Connection, id: &str) -> ApiResult<Featured> {
     db.query_row(
         "SELECT id, city, country, focus,
-                EXISTS(SELECT 1 FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1)
+                EXISTS(SELECT 1 FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1), width, height
          FROM tree_photos WHERE id = ?1 AND status = 'approved'",
         [id],
         featured_row,
@@ -414,6 +421,50 @@ fn home_photo(db: &Connection, id: &str) -> ApiResult<Featured> {
     .optional()
     .map_err(ApiError::internal)?
     .ok_or_else(missing)
+}
+
+pub fn pinned_home_photo(db: &Connection) -> ApiResult<Option<Featured>> {
+    db.query_row(
+        "SELECT p.id, p.city, p.country, p.focus, 1, p.width, p.height
+         FROM tree_home_choice h JOIN tree_photos p ON p.id = h.photo_id
+         WHERE h.slot = 1 AND p.status = 'approved'",
+        [],
+        featured_row,
+    )
+    .optional()
+    .map_err(ApiError::internal)
+}
+
+pub fn render_home_photo(template: &str, photo: &Featured) -> ApiResult<String> {
+    let (beginning, rest) = template
+        .split_once("<!-- hero-picture -->")
+        .ok_or_else(|| ApiError::internal("Missing hero picture marker"))?;
+    let (default, end) = rest
+        .split_once("<!-- /hero-picture -->")
+        .ok_or_else(|| ApiError::internal("Missing closing hero picture marker"))?;
+    let id = escape_html(&photo.id);
+    let city = escape_html(&photo.city);
+    let country = escape_html(&photo.country);
+    let focus = photo
+        .focus
+        .map(|value| format!(" data-focus=\"{value}\""))
+        .unwrap_or_default();
+    let beginning = beginning.replacen(
+        r#"<section class="hero" "#,
+        r#"<section class="hero" data-featured-tree "#,
+        1,
+    );
+    let end = end.replacen(
+        r#"data-hero-tree-credit href="/trees" hidden></a>"#,
+        &format!(r#"data-hero-tree-credit href="/trees">{city}</a>"#),
+        1,
+    );
+    Ok(format!(
+        r#"{beginning}<picture class="hero-scene" data-visual data-home-photo="{id}" data-country="{country}"{focus}>
+      <img src="/api/trees/{id}/photo" width="{}" height="{}" fetchpriority="high" alt="Новогодняя ёлка из витрины · {city}">
+    </picture><template data-hero-fallback>{default}</template>{end}"#,
+        photo.width, photo.height
+    ))
 }
 
 pub async fn home(
@@ -625,6 +676,8 @@ async fn decode_mask(mask: Option<String>) -> ApiResult<Option<(Vec<u8>, f32)>> 
 pub struct HomeChoice {
     pinned: bool,
     mask: Option<String>,
+    #[serde(default)]
+    use_default: bool,
 }
 
 pub async fn update_home(
@@ -634,6 +687,9 @@ pub async fn update_home(
     Json(input): Json<HomeChoice>,
 ) -> ApiResult<Json<Featured>> {
     app.database(move |db| moderator(db, &headers)).await?;
+    if input.pinned && input.use_default {
+        return Err(ApiError::bad("Выберите один фон для главной."));
+    }
     let mask = decode_mask(input.mask.filter(|_| input.pinned)).await?;
     app.database(move |db| {
         let tx = db
@@ -657,12 +713,37 @@ pub async fn update_home(
                 [&id],
             )
             .map_err(ApiError::internal)?;
+            tx.execute("DELETE FROM tree_home_default WHERE slot = 1", [])
+                .map_err(ApiError::internal)?;
         } else {
-            tx.execute(
-                "DELETE FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1",
-                [&id],
-            )
-            .map_err(ApiError::internal)?;
+            let removed = tx
+                .execute(
+                    "DELETE FROM tree_home_choice WHERE slot = 1 AND photo_id = ?1",
+                    [&id],
+                )
+                .map_err(ApiError::internal)?;
+            if removed > 0 {
+                let sql = if input.use_default {
+                    "INSERT INTO tree_home_default(slot) VALUES (1) ON CONFLICT(slot) DO NOTHING"
+                } else {
+                    "DELETE FROM tree_home_default WHERE slot = 1"
+                };
+                tx.execute(sql, []).map_err(ApiError::internal)?;
+            } else if input.use_default {
+                let already_default: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM tree_home_default WHERE slot = 1)",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(ApiError::internal)?;
+                if !already_default {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "Ёлка на главной уже изменилась. Обновите страницу.",
+                    ));
+                }
+            }
         }
         photo.pinned = input.pinned;
         tx.commit().map_err(ApiError::internal)?;
@@ -734,6 +815,27 @@ pub async fn review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_home_photo_is_the_first_rendered_picture() {
+        let photo = Featured {
+            id: Uuid::nil().to_string(),
+            city: "Город <район> & область".into(),
+            country: "RU".into(),
+            focus: Some(0.5),
+            pinned: true,
+            width: 640,
+            height: 480,
+        };
+        let html = render_home_photo(include_str!("../public/index.html"), &photo).unwrap();
+        let (rendered, rest) = html.split_once("<template data-hero-fallback>").unwrap();
+        let (fallback, _) = rest.split_once("</template>").unwrap();
+        assert!(rendered.contains("data-featured-tree"));
+        assert!(rendered.contains(&format!("/api/trees/{}/photo", photo.id)));
+        assert!(rendered.contains("Город &lt;район&gt; &amp; область"));
+        assert!(!rendered.contains("/assets/yekaterinburg-new-year"));
+        assert!(fallback.contains("/assets/yekaterinburg-new-year.webp"));
+    }
 
     #[test]
     fn public_gallery_has_its_own_canonical_and_safe_photo_text() {
