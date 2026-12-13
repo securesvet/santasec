@@ -1160,7 +1160,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     db.execute_batch(game_links::SCHEMA)?;
     game_links::backfill(&mut db).map_err(|error| std::io::Error::other(error.1))?;
     account::initialize(&mut db)?;
-    db.execute_batch(moderation::SCHEMA)?;
     db.execute_batch(mail::SCHEMA)?;
     db.execute_batch(avatar::SCHEMA)?;
     chat_mail::initialize(&mut db)?;
@@ -1243,7 +1242,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/account/verify", post(account::verify))
         .route("/api/account/logout", post(account::logout))
         .route("/api/account/logout-all", post(account::logout_all))
-        .route("/api/account/moderation", post(moderation::unlock))
         .route("/api/account/games", get(account::games))
         .route("/api/action", post(action))
         .route("/{*file}", get(file))

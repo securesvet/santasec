@@ -567,10 +567,6 @@ async function handleSubmit(form, fields) {
   const type = form.dataset.submit;
   const settings = data?.settings;
   switch (type) {
-    case 'unlock-moderation':
-      await accountRequest('/moderation', { code: fields.get('code').trim() });
-      location.assign('/trees/moderation');
-      break;
     case 'add-host':
       fresh(await action('add_co_host', { email: fields.get('email') }), 'Ссылка соорганизатора создана');
       form.reset();

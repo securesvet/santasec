@@ -65,7 +65,7 @@ pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
 
 pub fn moderator(db: &Connection, headers: &HeaderMap) -> ApiResult<()> {
     let email = account::signed_in(db, headers)?;
-    if crate::moderation::unlocked(db, headers, &email)? {
+    if crate::moderation::is_moderator(&email) {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -500,7 +500,9 @@ pub async fn photo(
                 params![
                     id.to_string(),
                     email,
-                    crate::moderation::unlocked(db, &headers, email.as_deref().unwrap_or(""))?
+                    email
+                        .as_deref()
+                        .is_some_and(crate::moderation::is_moderator)
                 ],
                 |row| row.get(0),
             )

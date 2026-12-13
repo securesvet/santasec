@@ -84,12 +84,6 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
         .then(|| token.to_owned())
 }
 
-pub fn session_digest(headers: &HeaderMap) -> ApiResult<digest::Digest> {
-    cookie_token(headers)
-        .map(|raw| session_key(&raw))
-        .ok_or_else(ApiError::missing)
-}
-
 fn session_cookie(raw: &str, max_age: i64, secure: bool) -> ApiResult<HeaderMap> {
     let secure = if secure { "; Secure" } else { "" };
     let value =
@@ -146,10 +140,9 @@ pub async fn status(State(app): State<App>, headers: HeaderMap) -> ApiResult<Jso
             Some(email) => profile(db, email)?,
             None => Default::default(),
         };
-        let can_moderate = email.as_deref().is_some_and(crate::moderation::configured);
-        let tree_moderator = crate::moderation::unlocked(db,&headers,email.as_deref().unwrap_or(""))?;
+        let tree_moderator = email.as_deref().is_some_and(crate::moderation::is_moderator);
         Ok(Json(json!({
-            "email": email, "mail": mail, "name": name, "avatar": avatar, "tree_moderator": tree_moderator, "can_moderate":can_moderate,
+            "email": email, "mail": mail, "name": name, "avatar": avatar, "tree_moderator": tree_moderator,
         })))
     })
     .await
@@ -976,7 +969,6 @@ mod security_tests {
             SCHEMA,
             game_links::SCHEMA,
             crate::avatar::SCHEMA,
-            crate::moderation::SCHEMA,
         ] {
             db.execute_batch(schema).unwrap();
         }

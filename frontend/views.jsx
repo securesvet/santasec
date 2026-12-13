@@ -234,11 +234,8 @@ function Profile(props) {
   return <><PageHeading title="Мой профиль" label="Мои игры" back="/games" />
     <section class="panel single stack">
       <p class="account-email">{account().email}</p>
-      <Show when={account().can_moderate}>
-        <Form action="unlock-moderation">
-          <Input name="code" label="Код из приложения для модерации" inputmode="numeric" maxLength={6} autocomplete="one-time-code" required />
-          <div><Submit>Открыть модерацию на 30 минут</Submit></div>
-        </Form>
+      <Show when={account().tree_moderator}>
+        <div><Link href="/trees/moderation">Модерация ёлок</Link></div>
       </Show>
       <Form action="profile">
         <Input label="Имя" name="name" value={account().name} maxLength={70} autocomplete="nickname" />
