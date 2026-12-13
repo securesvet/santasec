@@ -1,7 +1,8 @@
-import { For, Index, Match, Show, Switch } from 'solid-js';
+import { For, Index, Match, Show, Switch, createSignal, onCleanup } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
+import { makeJpeg } from './photo.js';
 import { ModerateTrees, MyTrees, TreeGallery, TreeHomeEditor, TreeUpload } from './trees.jsx';
 
 const playPath = (state, panel) => gamePath(state.route.slug, 'play', panel);
@@ -632,7 +633,14 @@ function Messages(props) {
       const status = () => message().read ? 'Прочитано' : 'Отправлено';
       return <article class="chat-line" classList={{ mine: message().mine }}>
         <Show when={face()}><ChatPortrait contact={face()} /></Show>
-        <div class="chat-message"><p><SafeText text={message().text} /></p>
+        <div class="chat-message">
+          <Show when={message().image}>{image => {
+            const url = () => '/api/chat/images/' + image().id;
+            return <a class="chat-image" href={url()} target="_blank" rel="noopener" aria-label="Открыть фотографию">
+              <img src={url()} width={image().width} height={image().height} alt="Фотография в сообщении" loading="lazy" decoding="async" />
+            </a>;
+          }}</Show>
+          <Show when={message().text}><p><SafeText text={message().text} /></p></Show>
           <div class="chat-meta"><time datetime={new Date(message().at * 1000).toISOString()}>
             {timestamp(message().at, {hour:'2-digit', minute:'2-digit'})}
           </time>
@@ -647,6 +655,73 @@ function Messages(props) {
   </Switch>;
 }
 
+function ChatComposer() {
+  const [photo, setPhoto] = createSignal();
+  const [preparing, setPreparing] = createSignal(false);
+  const [error, setError] = createSignal('');
+  let version = 0;
+  onCleanup(() => { version += 1; });
+
+  function clearPhoto() {
+    version += 1;
+    setPhoto(undefined);
+    setPreparing(false);
+    setError('');
+  }
+
+  async function pickPhoto(event) {
+    const input = event.currentTarget;
+    const [file] = input.files;
+    input.value = '';
+    if (!file) return;
+    clearPhoto();
+    const current = version;
+    if (file.size > 25 * 1024 * 1024) {
+      setError('Выберите фото размером до 25 МБ.');
+      return;
+    }
+    setPreparing(true);
+    try {
+      const jpeg = await makeJpeg(file, 1_900_000);
+      if (current !== version) return;
+      if (!jpeg.startsWith('data:image/jpeg;base64,') || jpeg.length > 1_900_000) {
+        setError('Фотография слишком большая. Выберите другой файл.');
+      } else {
+        setPhoto({ jpeg, name: file.name });
+      }
+    } catch {
+      if (current === version) setError('Не удалось открыть фотографию.');
+    } finally {
+      if (current === version) setPreparing(false);
+    }
+  }
+
+  return <form class="stack" data-submit="chat" onReset={clearPhoto}>
+    <Show when={photo()}>{image => <div class="chat-image-draft">
+      <img src={image().jpeg} width="48" height="48" alt="Предпросмотр вложения" />
+      <span>{image().name}</span>
+      <button type="button" class="btn btn-quiet" aria-label="Убрать фотографию" onClick={clearPhoto}>×</button>
+    </div>}</Show>
+    <Show when={preparing()}><span class="skeleton chat-image-preparing" role="status" aria-label="Подготавливается фотография"></span></Show>
+    <Show when={error()}><p class="error" role="alert">{error()}</p></Show>
+    <input type="hidden" name="photo" value={photo()?.jpeg || ''} />
+    <div class="chat-compose">
+      <label class="btn btn-quiet chat-attach" title="Прикрепить фотографию">
+        <span class="visually-hidden">Прикрепить фотографию</span>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" /><path d="m4 16 5-5 4 4 2-2 5 5" /><circle cx="16" cy="9" r="1" />
+        </svg>
+        <input type="file" accept="image/*,.heic,.heif" onChange={pickPhoto} disabled={preparing()} />
+      </label>
+      <label><span class="visually-hidden">Сообщение</span>
+        <textarea name="message" rows="1" maxLength={3000} placeholder="Сообщение" required={!photo()} />
+      </label>
+      <button type="submit" class="btn btn-primary" disabled={preparing()}>Отправить</button>
+    </div>
+    <p class="error" data-form-error role="alert" hidden></p>
+  </form>;
+}
+
 function Chat(props) {
   const s = () => props.state;
   const contact = () => s().contacts.find(item => item.key === s().activeChat);
@@ -657,18 +732,16 @@ function Chat(props) {
     <section class="dialog-layout" aria-label="Переписка">
       <nav class="chat-contacts" aria-label="Диалоги"><Index each={s().contacts}>{item =>
         <button type="button" data-action="chat-select" data-value={item().key} aria-pressed={item().key === s().activeChat ? 'true' : 'false'}>
-          <ChatPortrait contact={item()} /><span>{item().name}</span>
+          <ChatPortrait contact={item()} /><span class="chat-contact-name">{item().name}</span>
         </button>
       }</Index></nav>
       <div class="chat-thread">
-        <header class="chat-header"><ChatPortrait contact={contact()} /><div><h2>{contact().name}</h2>
+        <header class="chat-header"><ChatPortrait contact={contact()} /><div class="chat-header-name"><h2>{contact().name}</h2>
           <Show when={contact().detail}><p>{contact().detail}</p></Show>
         </div></header>
         <div id="chat-log" class="chat-log" role="log"><Messages messages={props.messages} contact={contact()} mine={mine()} /></div>
         <div class="chat-bottom"><Show when={contact().readOnly} fallback={
-          <Form action="chat"><div class="chat-compose"><label><span class="visually-hidden">Сообщение</span>
-            <textarea name="message" rows="1" maxLength={3000} placeholder="Сообщение" required />
-          </label><Submit>Отправить</Submit></div></Form>}>
+          <Show when={contact().key} keyed><ChatComposer /></Show>}>
           <p class="chat-readonly">Сообщения от организатора</p>
         </Show></div>
       </div>

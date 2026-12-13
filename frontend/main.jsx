@@ -51,6 +51,7 @@ let generation = 0;
 let requestedUrl = '';
 let toastTimer;
 let chatLoading = '';
+let chatRevision = 0;
 let rosterLoading = false;
 let drawTransition = false;
 let alertsEmail;
@@ -449,10 +450,11 @@ async function loadChat() {
   const key = generation + ':' + activeChat;
   if (chatLoading === key) return;
   chatLoading = key;
+  const revision = chatRevision;
   try {
     const viewingLatest = log.scrollHeight - log.clientHeight - log.scrollTop < 70;
     const messages = await action('chat', { ...chatParams(), mark_read: viewingLatest });
-    if (log.isConnected && key === generation + ':' + activeChat) showChat(messages);
+    if (log.isConnected && key === generation + ':' + activeChat && revision === chatRevision) showChat(messages);
   } catch (error) {
     if (log.isConnected && key === generation + ':' + activeChat && !log.dataset.snapshot) setChatView({error:errorText(error)});
   } finally {
@@ -630,9 +632,14 @@ async function handleSubmit(form, fields) {
     }
     case 'chat': {
       const channel = activeChat;
-      const result = await action('chat', { ...chatParams(), text: fields.get('message') });
-      form.reset();
-      if (channel === activeChat) showChat(result);
+      const payload = { ...chatParams(), text: fields.get('message') };
+      const photo = fields.get('photo');
+      const result = photo ? await request('chat/images', { ...payload, photo }) : await action('chat', payload);
+      if (channel === activeChat && form.isConnected) {
+        chatRevision += 1;
+        form.reset();
+        showChat(result);
+      }
       break;
     }
   }
@@ -757,7 +764,7 @@ app.addEventListener('submit', async event => {
   if (!form) return;
   event.preventDefault();
   const indicator = form.querySelector('button[type="submit"]');
-  const error = form.querySelector('.error');
+  const error = form.querySelector('[data-form-error]') || form.querySelector('.error');
   if (indicator.disabled) return;
   const otp = form.querySelector('[data-otp]');
   indicator.disabled = true;

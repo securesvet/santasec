@@ -561,6 +561,7 @@ mod tests {
         db.execute_batch(SCHEMA).unwrap();
         db.execute_batch(mail::SCHEMA).unwrap();
         db.execute_batch(crate::avatar::SCHEMA).unwrap();
+        db.execute_batch(crate::chat_image::SCHEMA).unwrap();
         db.execute_batch(crate::game_links::SCHEMA).unwrap();
         db.execute_batch(crate::notifications::SCHEMA).unwrap();
         let outbox = Arc::new(Mutex::new(Vec::new()));

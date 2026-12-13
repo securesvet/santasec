@@ -1,5 +1,6 @@
 mod account;
 mod avatar;
+mod chat_image;
 mod chat_mail;
 mod draw;
 mod game_links;
@@ -8,6 +9,7 @@ mod mail;
 mod metrika;
 mod model;
 mod notifications;
+mod photo;
 mod tree_image;
 mod trees;
 
@@ -21,7 +23,7 @@ use axum::{
 };
 use draw::{Id, Pairs};
 use mail::Mail;
-use model::{Card, ChatNotification, Game, Role, Settings};
+use model::{Card, ChatInput, ChatNotification, ChatOutcome, Game, Role, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -387,6 +389,25 @@ fn notify_chat(
     )
 }
 
+fn finish_chat(
+    tx: &Transaction<'_>,
+    game: &Game,
+    role: Role,
+    channel: &str,
+    chat: ChatOutcome,
+) -> ApiResult<Json<Value>> {
+    if chat.changed {
+        save(tx, game)?;
+    }
+    if let Some(image) = chat.discarded_image {
+        chat_image::remove(tx, image)?;
+    }
+    if let Some(notice) = chat.notification {
+        notify_chat(tx, game, role, channel, notice)?;
+    }
+    Ok(Json(chat.messages))
+}
+
 fn notify_draw(db: &Connection, game: &Game, previously_paired: &BTreeSet<Id>) -> ApiResult<()> {
     let slug = game_links::slug_for(db, game.owner)?;
     let href = format!("/game/{slug}/play#letter");
@@ -708,15 +729,19 @@ async fn action(
             mark_read,
         } = &action
         {
-            let chat = game.chat(role, channel, *target, text.as_deref(), *mark_read)?;
-            if chat.changed {
-                save(&transaction, &game)?;
-            }
-            if let Some(notice) = chat.notification {
-                notify_chat(&transaction, &game, role, channel, notice)?;
-            }
+            let chat = game.chat(
+                role,
+                ChatInput {
+                    name: channel,
+                    target: *target,
+                    text: text.as_deref(),
+                    image: None,
+                    mark_read: *mark_read,
+                },
+            )?;
+            let messages = finish_chat(&transaction, &game, role, channel, chat)?;
             transaction.commit().map_err(ApiError::internal)?;
-            return Ok(Json(chat.messages));
+            return Ok(messages);
         }
         match &mut action {
             Action::Join { card } | Action::Add { card } | Action::EditCard { card, .. } => {
@@ -743,9 +768,16 @@ async fn action(
         }
         let previously_paired = matches!(action, Action::Draw { .. } | Action::AddLate)
             .then(|| game.pairs.keys().copied().collect());
+        let prune_images = matches!(
+            action,
+            Action::Draw { .. } | Action::AddLate | Action::Reset | Action::Remove { .. }
+        );
         let (changed, mut result) = apply(&mut game, role, action, mail)?;
         if changed {
             save(&transaction, &game)?;
+            if prune_images {
+                chat_image::prune(&transaction, &game)?;
+            }
             if let Some(previously_paired) = previously_paired {
                 notify_draw(&transaction, &game, &previously_paired)?;
             }
@@ -977,7 +1009,10 @@ async fn response_headers(request: Request, next: Next) -> Response {
     if api || tree_preview {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     } else if cache_spruce {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=3600"),
+        );
     }
     response
 }
@@ -1006,6 +1041,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = Connection::open(database)?;
     db.busy_timeout(Duration::from_secs(4))?;
     db.execute_batch(GAME_SCHEMA)?;
+    db.execute_batch(chat_image::SCHEMA)?;
     db.execute_batch(game_links::SCHEMA)?;
     game_links::backfill(&mut db).map_err(|error| std::io::Error::other(error.1))?;
     account::initialize(&mut db)?;
@@ -1045,6 +1081,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/privacy", get(index))
         .route("/api/games", post(create))
         .route("/api/game", get(view))
+        .route("/api/chat/images/{id}", get(chat_image::file))
+        .route(
+            "/api/chat/images",
+            post(chat_image::upload).layer(DefaultBodyLimit::max(photo::MAX_UPLOAD_BODY)),
+        )
         .route("/api/game/resolve/{slug}/{mode}", get(account::resolve))
         .route("/api/stats", get(stats))
         .route("/api/trees", get(trees::gallery))
@@ -1063,7 +1104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .route(
             "/api/trees/upload",
-            post(trees::upload).layer(DefaultBodyLimit::max(trees::MAX_UPLOAD_BODY)),
+            post(trees::upload).layer(DefaultBodyLimit::max(photo::MAX_UPLOAD_BODY)),
         )
         .route(
             "/api/trees/{id}/review",
@@ -1117,6 +1158,7 @@ mod tests {
             GAME_SCHEMA,
             account::SCHEMA,
             avatar::SCHEMA,
+            chat_image::SCHEMA,
             chat_mail::SCHEMA,
             game_links::SCHEMA,
             notifications::SCHEMA,
@@ -1304,6 +1346,76 @@ mod tests {
             .0,
             StatusCode::NOT_FOUND
         );
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        let photo = format!(
+            "data:image/jpeg;base64,{}",
+            STANDARD.encode(include_bytes!("santa-avatar-mail.jpg"))
+        );
+        let mut headers = sessions[&giver].clone();
+        headers.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {giver}").parse().unwrap(),
+        );
+        let Json(with_image) = chat_image::upload(
+            State(app.clone()),
+            headers,
+            Json(serde_json::from_value(json!({"channel":"recipient","photo": photo})).unwrap()),
+        )
+        .await
+        .unwrap();
+        let image: Uuid = serde_json::from_value(with_image[2]["image"]["id"].clone()).unwrap();
+        assert_eq!(with_image[2]["text"], "");
+        let Json(incoming) = call(
+            recipient,
+            json!({"op":"chat","channel":"santa","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(incoming[2]["image"]["id"], json!(image));
+        assert_eq!(incoming[2]["label"], "Тайный Санта");
+        let Json(receipt) = call(giver, json!({"op":"chat","channel":"recipient"}))
+            .await
+            .unwrap();
+        assert_eq!(receipt[2]["read"], true);
+        for key in [giver, recipient] {
+            let (headers, jpeg) =
+                chat_image::file(State(app.clone()), sessions[&key].clone(), Path(image))
+                    .await
+                    .unwrap();
+            assert_eq!(headers[0].1, "image/jpeg");
+            assert!(jpeg.starts_with(&[0xff, 0xd8]));
+        }
+        for key in [stranger, owner, cohost] {
+            assert_eq!(
+                chat_image::file(State(app.clone()), sessions[&key].clone(), Path(image))
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            chat_image::file(State(app.clone()), HeaderMap::new(), Path(image))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        let image_notice: String = app
+            .database(|db| {
+                db.query_row(
+                    "SELECT payload FROM chat_mail ORDER BY id DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(ApiError::internal)
+            })
+            .await
+            .unwrap();
+        let image_notice: Value = serde_json::from_str(&image_notice).unwrap();
+        assert_eq!(image_notice["preview"]["text"], "Фотография");
+        assert_eq!(image_notice["preview"]["sender"], "Тайный Санта");
+        assert!(!image_notice.to_string().contains(&image.to_string()));
         let _ = call(
             recipient,
             json!({"op":"status","sent":false,"received":true}),
@@ -1330,7 +1442,8 @@ mod tests {
             [
                 "recipient@example.test",
                 "giver@example.test",
-                "recipient@example.test"
+                "recipient@example.test",
+                "recipient@example.test",
             ]
         );
         let outbox = Arc::new(Mutex::new(Vec::new()));
@@ -1348,13 +1461,28 @@ mod tests {
         .await
         .unwrap();
         worker.abort();
-        let messages = outbox.lock().unwrap();
-        assert_eq!(messages[0].0, "recipient@example.test");
-        assert!(messages[0].1.contains("Новое сообщение"));
-        assert!(messages[0].2.contains("/play#chat/santa"));
-        assert!(messages[0].2.contains("Тайный Санта\nПодарок в пути"));
-        assert!(messages[0].2.contains("/settings"));
-        assert!(!messages[0].2.contains("Даритель") && !messages[0].2.contains(&giver.to_string()));
+        {
+            let messages = outbox.lock().unwrap();
+            assert_eq!(messages[0].0, "recipient@example.test");
+            assert!(messages[0].1.contains("Новое сообщение"));
+            assert!(messages[0].2.contains("/play#chat/santa"));
+            assert!(messages[0].2.contains("Тайный Санта\nПодарок в пути"));
+            assert!(messages[0].2.contains("/settings"));
+            assert!(
+                !messages[0].2.contains("Даритель") && !messages[0].2.contains(&giver.to_string())
+            );
+        }
+        let _ = call(owner, json!({"op":"reset"})).await.unwrap();
+        let count = app
+            .database(|db| {
+                db.query_row("SELECT COUNT(*) FROM chat_images", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(ApiError::internal)
+            })
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[test]

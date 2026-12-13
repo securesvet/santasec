@@ -83,6 +83,22 @@ struct RichBody {
 const AVATAR_CID: &str = "sender-avatar@santasec.ru";
 const SETTINGS_PROMPT: &str = "Хотите отключить уведомление?";
 
+fn wrap_label(text: &str) -> String {
+    let mut html = String::new();
+    for word in text.split_inclusive(char::is_whitespace) {
+        let mut start = 0;
+        for (index, (offset, ch)) in word.char_indices().enumerate() {
+            if index != 0 && index % 16 == 0 && !ch.is_whitespace() {
+                html.push_str(&escape_html(&word[start..offset]));
+                html.push_str("&#8203;");
+                start = offset;
+            }
+        }
+        html.push_str(&escape_html(&word[start..]));
+    }
+    html
+}
+
 fn avatar_text(avatar: &str, name: &str) -> String {
     match avatar {
         "fox" => "🦊",
@@ -382,17 +398,17 @@ impl Mail {
             } else {
                 escape_html(&avatar_text(&preview.avatar, &preview.sender))
             };
-            let sender = escape_html(&preview.sender);
+            let sender = wrap_label(&preview.sender);
             let message = escape_html(&preview.text).replace('\n', "<br>");
             format!(
                 r##"
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-                       style="background:#fff8eb;border:1px solid #e6d9c5;border-radius:8px">
+                       style="table-layout:fixed;background:#fff8eb;border:1px solid #e6d9c5;border-radius:8px">
                   <tr><td style="padding:16px">
-                    <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="table-layout:fixed"><tr>
                       <td align="center" bgcolor="#e6ecdf" width="44" height="44"
                           style="border-radius:22px;font-size:23px;font-weight:bold">{face}</td>
-                      <td style="padding-left:12px;font-size:16px;font-weight:bold">{sender}</td>
+                      <td style="padding-left:12px;font-size:16px;font-weight:bold;overflow-wrap:anywhere;word-break:break-word">{sender}</td>
                     </tr></table>
                     <p style="margin:14px 0 0;overflow-wrap:anywhere;word-break:break-word">{message}</p>
                   </td></tr>
@@ -404,13 +420,15 @@ impl Mail {
         text.push_str(&format!(
             "\n\n{cta}: {link}\n\n{SETTINGS_PROMPT} {settings}"
         ));
-        let title = escape_html(title);
+        let title = wrap_label(title);
         let link = escape_html(link.as_str());
         let settings = escape_html(settings.as_str());
         let subtitle = if title.is_empty() {
             String::new()
         } else {
-            format!(r#"<p style="color:#526057;margin:0 0 18px">{title}</p>"#)
+            format!(
+                r#"<p style="color:#526057;margin:0 0 18px;overflow-wrap:anywhere;word-break:break-word">{title}</p>"#
+            )
         };
         let html = format!(
             r##"<!doctype html>
@@ -422,7 +440,7 @@ impl Mail {
               <body style="margin:0;padding:16px;background:#efece3;font-family:Arial,sans-serif;color:#21332a;font-size:16px;line-height:1.55">
                 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
                   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-                         style="max-width:560px;background:#fffdf8;border:1px solid #e5dccc;border-radius:10px">
+                         style="table-layout:fixed;max-width:560px;background:#fffdf8;border:1px solid #e5dccc;border-radius:10px">
                     <tr><td style="padding:22px">
                       <h1 style="font-size:23px;line-height:1.25;color:#21332a;margin:0 0 8px">{subject}</h1>
                       {subtitle}{card}
@@ -568,6 +586,27 @@ mod tests {
         assert!(mime.contains("text/html"));
         assert!(mime.contains("image/jpeg"));
         assert!(mime.contains(&format!("content-id: <{AVATAR_CID}>")));
+    }
+
+    #[test]
+    fn long_chat_labels_can_wrap_in_email_tables() {
+        let mail = Mail::test(Default::default());
+        let sender = format!("{}<3", "ДлинныйНик".repeat(6));
+        let notice = Notice::Chat {
+            title: "СнежныйОбмен".repeat(7),
+            href: "/games".into(),
+            preview: Some(ChatPreview {
+                sender: sender.clone(),
+                avatar: "fox".into(),
+                text: "Фотография".into(),
+            }),
+        };
+        let (_, text, rich) = mail.notice_content(Some(&notice), None).unwrap();
+        assert!(text.contains(&sender));
+        assert!(rich.html.contains("table-layout:fixed"));
+        assert!(rich.html.contains(&wrap_label(&sender)));
+        assert!(wrap_label(&sender).contains("&#8203;"));
+        assert!(wrap_label(&sender).contains("&lt;3"));
     }
 
     #[test]

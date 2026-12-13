@@ -239,6 +239,8 @@ struct Message {
     author: String,
     label: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<ChatImage>,
     at: u64,
     #[serde(default)]
     read: bool,
@@ -248,6 +250,22 @@ pub struct ChatOutcome {
     pub messages: Value,
     pub notification: Option<ChatNotification>,
     pub changed: bool,
+    pub discarded_image: Option<Uuid>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+pub struct ChatImage {
+    pub id: Uuid,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub struct ChatInput<'a> {
+    pub name: &'a str,
+    pub target: Option<Id>,
+    pub text: Option<&'a str>,
+    pub image: Option<ChatImage>,
+    pub mark_read: bool,
 }
 
 pub struct ChatNotification {
@@ -483,14 +501,14 @@ impl Game {
         Ok(())
     }
 
-    pub fn chat(
-        &mut self,
-        role: Role,
-        name: &str,
-        target: Option<Id>,
-        text: Option<&str>,
-        mark_read: bool,
-    ) -> Result<ChatOutcome, ApiError> {
+    pub fn chat(&mut self, role: Role, input: ChatInput<'_>) -> Result<ChatOutcome, ApiError> {
+        let ChatInput {
+            name,
+            target,
+            text,
+            image,
+            mark_read,
+        } = input;
         if self.quick || self.pairs.is_empty() || (name != "host" && target.is_some()) {
             return Err(ApiError::missing());
         }
@@ -536,26 +554,32 @@ impl Game {
         };
         let mut notification = None;
         let mut changed = false;
-        if let Some(text) = text {
+        let mut discarded_image = None;
+        if text.is_some() || image.is_some() {
             if read_only {
                 return Err(ApiError::missing());
             }
-            let text = clean(text, 3000);
-            if text.is_empty() {
+            let text = clean(text.unwrap_or_default(), 3000);
+            if text.is_empty() && image.is_none() {
                 return Err(ApiError::bad("Введите сообщение."));
             }
             if self.messages.len() >= 3000 {
-                self.messages.remove(0);
+                discarded_image = self.messages.remove(0).image.map(|image| image.id);
             }
             notification = destination.map(|recipient| ChatNotification {
                 recipient,
-                text: text.clone(),
+                text: match (image, text.is_empty()) {
+                    (Some(_), true) => "Фотография".into(),
+                    (Some(_), false) => format!("Фотография\n{text}"),
+                    (None, _) => text.clone(),
+                },
             });
             self.messages.push(Message {
                 channel: channel.clone(),
                 author: author.clone(),
                 label: label.into(),
                 text,
+                image,
                 at: now(),
                 read: false,
             });
@@ -569,14 +593,51 @@ impl Game {
                     message.read = true;
                     changed = true;
                 }
-                json!({"mine": mine, "label": message.label, "text": message.text, "at": message.at, "read": mine && message.read})
+                json!({"mine": mine, "label": message.label, "text": message.text, "image": message.image, "at": message.at, "read": mine && message.read})
             })
             .collect();
         Ok(ChatOutcome {
             messages: json!(messages.into_iter().rev().collect::<Vec<_>>()),
             notification,
             changed,
+            discarded_image,
         })
+    }
+
+    pub fn chat_image_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.messages
+            .iter()
+            .filter_map(|message| message.image.map(|image| image.id))
+    }
+
+    pub fn chat_image_viewers(&self, image: Uuid) -> Option<Vec<Uuid>> {
+        if self.quick || self.pairs.is_empty() {
+            return None;
+        }
+        let message = self
+            .messages
+            .iter()
+            .find(|message| message.image.is_some_and(|photo| photo.id == image))?;
+        let (kind, id) = message.channel.split_once(':')?;
+        let id = id.parse::<Id>().ok()?;
+        let player = self.players.get(&id)?;
+        match kind {
+            "pair" => {
+                let recipient = self.players.get(self.pairs.get(&id)?)?;
+                let mut viewers = vec![recipient.key];
+                if player.revealed {
+                    viewers.push(player.key);
+                }
+                Some(viewers)
+            }
+            "host" => Some(
+                std::iter::once(player.key)
+                    .chain(std::iter::once(self.owner))
+                    .chain(self.cohosts.iter().copied())
+                    .collect(),
+            ),
+            _ => None,
+        }
     }
 
     fn has_host_message(&self, id: Id) -> bool {

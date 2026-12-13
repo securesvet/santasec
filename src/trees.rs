@@ -1,6 +1,6 @@
 use crate::{
     ApiError, ApiResult, App, account, chat_mail, html::escape_html, index_html, mail::Notice,
-    metrika, notifications, tree_image,
+    metrika, notifications, photo::prepare_photo, tree_image,
 };
 use axum::{
     Json,
@@ -9,17 +9,13 @@ use axum::{
     response::{Html, IntoResponse},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use image::{
-    ImageEncoder, ImageFormat, ImageReader, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder,
-};
+use image::{ImageEncoder, codecs::png::PngEncoder};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{fmt::Write, io::Cursor};
+use std::fmt::Write;
 use uuid::Uuid;
 
-pub const MAX_UPLOAD_BODY: usize = 2 * 1024 * 1024;
 pub const MAX_REVIEW_BODY: usize = 150_000;
-const PHOTO_EDGE: u32 = 1600;
 const MASK_EDGE: u32 = 320;
 const PAGE_SIZE: usize = 18;
 const FOREGROUND_VERSION: i64 = 2;
@@ -91,36 +87,6 @@ pub struct Upload {
     photo: String,
     city: String,
     country: String,
-}
-
-struct Photo {
-    jpeg: Vec<u8>,
-    width: u32,
-    height: u32,
-}
-
-fn prepare_photo(encoded: &str) -> ApiResult<Photo> {
-    let invalid = || ApiError::bad("Не удалось прочитать фотографию. Выберите другое изображение.");
-    let encoded = encoded
-        .strip_prefix("data:image/jpeg;base64,")
-        .ok_or_else(invalid)?;
-    let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(PHOTO_EDGE);
-    limits.max_image_height = Some(PHOTO_EDGE);
-    limits.max_alloc = Some(24 * 1024 * 1024);
-    reader.limits(limits);
-    let pixels = reader.decode().map_err(|_| invalid())?.into_rgb8();
-    let mut jpeg = Vec::new();
-    JpegEncoder::new_with_quality(&mut jpeg, 88)
-        .encode_image(&pixels)
-        .map_err(ApiError::internal)?;
-    Ok(Photo {
-        jpeg,
-        width: pixels.width(),
-        height: pixels.height(),
-    })
 }
 
 pub async fn upload(
@@ -806,7 +772,7 @@ mod tests {
         }
         let (png, focus) = prepare_mask(&STANDARD.encode(&pixels)).unwrap();
         assert!((focus - 0.624).abs() < 0.005);
-        let decoded = image::load_from_memory_with_format(&png, ImageFormat::Png)
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
             .unwrap()
             .to_rgba8();
         assert_eq!(decoded.get_pixel(159, 10).0[3], 0);
