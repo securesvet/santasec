@@ -274,6 +274,13 @@ pub struct ChatNotification {
 }
 
 #[derive(Deserialize, Serialize)]
+pub struct DrawSchedule {
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct Game {
     pub owner: Uuid,
     #[serde(default)]
@@ -286,6 +293,8 @@ pub struct Game {
     pub players: BTreeMap<Id, Player>,
     pub next_player: Id,
     pub pairs: Pairs,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draw_schedule: Option<DrawSchedule>,
     pub rules: Vec<(Id, Id)>,
     events: Vec<Event>,
     messages: Vec<Message>,
@@ -304,6 +313,7 @@ impl Game {
             players: BTreeMap::new(),
             next_player: 1,
             pairs: Pairs::new(),
+            draw_schedule: None,
             rules: Vec::new(),
             events: Vec::new(),
             messages: Vec::new(),
@@ -386,6 +396,22 @@ impl Game {
         })
     }
 
+    pub fn schedule_draw(&mut self, at: Option<i64>) -> Result<(), ApiError> {
+        if !self.pairs.is_empty() {
+            return Err(ApiError::bad("Жеребьёвка уже проведена."));
+        }
+        if let Some(at) = at {
+            if at <= now() as i64 || time::OffsetDateTime::from_unix_timestamp(at).is_err() {
+                return Err(ApiError::bad("Укажите дату и время жеребьёвки в будущем."));
+            }
+            self.draw_schedule = Some(DrawSchedule { at, error: None });
+            self.event("Автоматическая жеребьёвка запланирована");
+        } else if self.draw_schedule.take().is_some() {
+            self.event("Расписание жеребьёвки отменено");
+        }
+        Ok(())
+    }
+
     pub fn publish(&mut self, pins: &Pairs) -> Result<(), ApiError> {
         let assignments = self.find_draw(pins)?;
         let changed = self
@@ -397,6 +423,7 @@ impl Game {
             self.clear_progress();
         }
         self.pairs = assignments;
+        self.draw_schedule = None;
         self.event("Жеребьёвка опубликована");
         Ok(())
     }
@@ -649,10 +676,16 @@ impl Game {
 
     pub fn view(&self, role: Role, mail: bool) -> Value {
         let drawn = !self.pairs.is_empty();
+        let draw_at = self
+            .draw_schedule
+            .as_ref()
+            .filter(|schedule| schedule.error.is_none())
+            .map(|schedule| schedule.at);
         let pending = self.players.len().saturating_sub(self.pairs.len());
         let manager = |owner: bool| {
             json!({
                 "owner": owner, "settings": self.settings, "quick": self.quick, "drawn": drawn, "pending": pending,
+                "draw_schedule": self.draw_schedule,
                 "lobby": (!drawn && !self.quick).then_some(self.lobby), "mail": mail && owner,
                 "cohosts": if owner { &self.cohosts[..] } else { &[] },
                 "players": self.players.values().map(|player| player.manager_view(self.settings.address && owner, self.pairs.contains_key(&player.id), owner)).collect::<Vec<_>>(),
@@ -663,7 +696,7 @@ impl Game {
             Role::Owner => manager(true),
             Role::CoHost => manager(false),
             Role::Join => {
-                json!({"settings": self.settings, "count": self.players.len(), "drawn": drawn})
+                json!({"settings": self.settings, "count": self.players.len(), "drawn": drawn, "draw_at": draw_at})
             }
             Role::Results => json!({"title": self.settings.title}),
             Role::Player(id) => {
@@ -681,6 +714,7 @@ impl Game {
                 json!({
                     "settings": self.settings, "quick": self.quick, "drawn": self.pairs.contains_key(&id),
                     "draw_published": drawn, "filled": p.filled(), "player_id": id, "players": roster,
+                    "draw_at": draw_at,
                     "host_chat": drawn && self.has_host_message(id),
                     "recipient_id": self.pairs.get(&id).filter(|_| p.revealed),
                     "card": p.safe_card(self.settings.address), "email": p.card.email,

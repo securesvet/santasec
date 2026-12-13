@@ -6,6 +6,7 @@ import { previewTreeInFrame } from './tree-home-preview.jsx';
 import { gamePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
 import { envelope, portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
+import { readDrawDate } from './draw-schedule.js';
 
 const home = document.querySelector('#home');
 const app = document.querySelector('#app');
@@ -585,7 +586,7 @@ async function handleSubmit(form, fields) {
       break;
     }
     case 'create': {
-      const game = await request('games', { settings: readSettings(fields) });
+      const game = await request('games', { settings: readSettings(fields), draw_at: readDrawDate(fields.get('draw-at')) });
       location.assign(validGameSlug(game.slug) ? gamePath(game.slug, 'play') : url('manage', game.token));
       break;
     }
@@ -623,6 +624,11 @@ async function handleSubmit(form, fields) {
       shownPairs = proposed = null;
       fresh(await action('settings', { settings: readSettings(fields) }), 'Настройки сохранены');
       break;
+    case 'schedule-draw': {
+      const at = readDrawDate(fields.get('draw-at'), data.draw_schedule?.at);
+      fresh(await action('schedule_draw', { at }), 'Расписание сохранено');
+      break;
+    }
     case 'preview': {
       const pins = Object.fromEntries([...fields].filter(([key, value]) => key.startsWith('pin-') && value)
         .map(([key, value]) => [key.slice(4), Number(value)]));
@@ -695,6 +701,9 @@ async function handleClick(type, value) {
       await showPublishedDraw(updated);
       break;
     }
+    case 'cancel-draw-schedule':
+      fresh(await action('schedule_draw', { at: null }), 'Расписание отменено');
+      break;
     case 'show-pairs':
       if (!shownPairs && !await confirmAction('Открыть все пары?', 'Вы увидите, кто кому готовит подарок.', 'Открыть пары')) return;
       shownPairs = shownPairs ? null : (await action('pairs')).pairs;

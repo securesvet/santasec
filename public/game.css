@@ -467,7 +467,16 @@ body:has(.avatar-crop[open]) { overflow: hidden; }
   background: #e5e9dd url('/assets/snowflakes.png') center / 380px auto;
 }
 .dialog-layout .chat-log > :first-child { margin-top: auto; }
+.chat-day-group {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: inherit;
+}
 .chat-day {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
   align-self: center;
   padding: 3px 9px;
   border: 1px solid #d5dacb;

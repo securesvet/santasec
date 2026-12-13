@@ -1,8 +1,9 @@
-import { For, Index, Match, Show, Switch, createSignal, onCleanup } from 'solid-js';
+import { For, Index, Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
 import { makeJpeg } from './photo.js';
+import { drawDateInput } from './draw-schedule.js';
 import { ModerateTrees, MyTrees, TreeGallery, TreeHomeEditor, TreeUpload } from './trees.jsx';
 
 const playPath = (state, panel) => gamePath(state.route.slug, 'play', panel);
@@ -263,7 +264,10 @@ function NotificationSettings(props) {
 
 function Create() {
   return <><PageHeading title="Создать игру" lead="Настройте обмен и отправьте участникам приглашение." />
-    <div class="single panel"><Form action="create"><SettingsFields/><div><Submit>Создать игру</Submit></div></Form></div>
+    <div class="single panel"><Form action="create"><SettingsFields />
+      <details class="line-section"><summary>Запланировать жеребьёвку</summary><ScheduleField /></details>
+      <div><Submit>Создать игру</Submit></div>
+    </Form></div>
   </>;
 }
 
@@ -300,6 +304,26 @@ function GameInfo(props) {
   </div>;
 }
 
+const drawDate = new Intl.DateTimeFormat('ru-RU', {
+  day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+});
+
+function ScheduledDrawTime(props) {
+  const date = () => new Date(props.at * 1000);
+  return <time datetime={date().toISOString()}>{drawDate.format(date())}</time>;
+}
+
+function ScheduledDraw(props) {
+  return <Show when={props.at}><p><strong>Жеребьёвка запланирована</strong>{'  '}<ScheduledDrawTime at={props.at} /></p></Show>;
+}
+
+function ScheduleField(props) {
+  return <div class="stack">
+    <Input label="Дата и время жеребьёвки" name="draw-at" type="datetime-local" value={drawDateInput(props.at)} required={props.required} />
+    <p class="small">По времени вашего устройства. Для жеребьёвки нужны хотя бы два участника.</p>
+  </div>;
+}
+
 function GameHeading(props) {
   const s = () => props.state;
   const d = () => s().data;
@@ -320,6 +344,7 @@ function Join(props) {
   return <><PageHeading title={d().settings.title} lead="Приглашение в игру" avatar={d().settings.avatar} />
     <div class="single stack">
       <Show when={d().drawn} fallback={<Panel title="Моя карточка">
+        <ScheduledDraw at={d().draw_at} />
         <Form action="join"><CardFields settings={d().settings} card={props.state.account} email={null} pickAvatar /><div><Submit>Готово</Submit></div></Form>
       </Panel>}>
         <Panel title="Жеребьёвка проведена"><p>Попросите организатора прислать вашу личную ссылку.</p></Panel>
@@ -335,6 +360,7 @@ function PlayerBoard(props) {
     <div class={d().drawn ? 'columns player-draw-layout' : 'stack'}>
       <section id="draw-info" class="panel stack">
         <h2>Жеребьёвка</h2><GameInfo settings={d().settings} />
+        <ScheduledDraw at={d().draw_at} />
         <Show when={d().draw_published && !d().drawn}><p class="small">Ваше письмо появится после распределения новых участников.</p></Show>
         <Show when={props.locked}><p>Откройте письмо, чтобы перейти в диалог с подопечным.</p></Show>
       </section>
@@ -473,6 +499,7 @@ function PairsButton(props) {
 function DrawPanel(props) {
   const s = () => props.state;
   const d = () => s().data;
+  const schedule = () => d().draw_schedule;
   return <Panel title="Жеребьёвка">
     <GameInfo settings={d().settings} />
     <Show when={d().drawn && d().pending}><p>Участников без пары: {d().pending}.</p></Show>
@@ -486,6 +513,21 @@ function DrawPanel(props) {
         <Button action="reset" kind="danger">Сбросить результаты</Button>
       </div>
     </Show></div>
+    <Show when={!d().drawn}>
+      <Show when={schedule()?.error} fallback={<ScheduledDraw at={schedule()?.at} />}>
+        <p class="error">Жеребьёвка на <ScheduledDrawTime at={schedule().at} /> не состоялась. {schedule().error}</p>
+      </Show>
+      <details class="line-section">
+        <summary>{schedule() ? 'Изменить расписание' : 'Запланировать жеребьёвку'}</summary>
+        <Form action="schedule-draw">
+          <ScheduleField at={schedule()?.error ? null : schedule()?.at} required />
+          <div class="actions">
+            <Submit>{schedule() ? 'Сохранить дату' : 'Запланировать'}</Submit>
+            <Show when={schedule()}><Button action="cancel-draw-schedule" kind="quiet">Отменить расписание</Button></Show>
+          </div>
+        </Form>
+      </details>
+    </Show>
     <Show when={s().shownPairs}><Pairs state={s()} pairs={s().shownPairs} /></Show>
     <Show when={d().owner && !d().drawn && d().players.length >= 2}>
       <details class="line-section" open={Boolean(s().proposed)}><summary>Ручные назначения и предпросмотр</summary>
@@ -628,7 +670,42 @@ function localDay(at) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
+function ChatMessage(props) {
+  const message = () => props.message;
+  const face = () => message().mine ? props.mine : props.contact;
+  const status = () => message().read ? 'Прочитано' : 'Отправлено';
+  return <article class="chat-line" classList={{ mine: message().mine }}>
+    <Show when={face()}><ChatPortrait contact={face()} /></Show>
+    <div class="chat-message">
+      <Show when={message().image}>{image => {
+        const url = () => '/api/chat/images/' + image().id;
+        return <a class="chat-image" href={url()} target="_blank" rel="noopener" aria-label="Открыть фотографию">
+          <img src={url()} width={image().width} height={image().height} alt="Фотография в сообщении" loading="lazy" decoding="async" />
+        </a>;
+      }}</Show>
+      <Show when={message().text}><p><SafeText text={message().text} /></p></Show>
+      <div class="chat-meta"><time datetime={new Date(message().at * 1000).toISOString()}>
+        {timestamp(message().at, {hour:'2-digit', minute:'2-digit'})}
+      </time>
+      <Show when={message().mine}>
+        <span class="chat-receipt" classList={{ 'is-read': message().read }} role="img" aria-label={status()} title={status()}>
+          <span aria-hidden="true">✓</span><Show when={message().read}><span aria-hidden="true">✓</span></Show>
+        </span>
+      </Show></div>
+    </div>
+  </article>;
+}
+
 function Messages(props) {
+  const groups = createMemo(() => {
+    const groups = [];
+    for (const message of props.messages.items ?? []) {
+      const day = localDay(message.at);
+      if (groups.at(-1)?.day !== day) groups.push({ day, at: message.at, items: [] });
+      groups.at(-1).items.push(message);
+    }
+    return groups;
+  });
   return <Switch>
     <Match when={props.messages.error}>{props.messages.error}</Match>
     <Match when={!props.messages.items}>
@@ -636,39 +713,13 @@ function Messages(props) {
         <span class="skeleton"></span><span class="skeleton"></span><span class="skeleton"></span>
       </div>
     </Match>
-    <Match when={!props.messages.items.length}><Empty>Сообщений пока нет.</Empty></Match>
-    <Match when={true}><Index each={props.messages.items}>{(message, index) => {
-      const face = () => message().mine ? props.mine : props.contact;
-      const status = () => message().read ? 'Прочитано' : 'Отправлено';
-      const day = () => localDay(message().at);
-      const firstForDay = () => {
-        const previous = props.messages.items?.[index - 1];
-        return !previous || day() !== localDay(previous.at);
-      };
-      return <>
-        <Show when={firstForDay()}><time class="chat-day" datetime={day()}>{chatDay.format(message().at * 1000)}</time></Show>
-        <article class="chat-line" classList={{ mine: message().mine }}>
-        <Show when={face()}><ChatPortrait contact={face()} /></Show>
-        <div class="chat-message">
-          <Show when={message().image}>{image => {
-            const url = () => '/api/chat/images/' + image().id;
-            return <a class="chat-image" href={url()} target="_blank" rel="noopener" aria-label="Открыть фотографию">
-              <img src={url()} width={image().width} height={image().height} alt="Фотография в сообщении" loading="lazy" decoding="async" />
-            </a>;
-          }}</Show>
-          <Show when={message().text}><p><SafeText text={message().text} /></p></Show>
-          <div class="chat-meta"><time datetime={new Date(message().at * 1000).toISOString()}>
-            {timestamp(message().at, {hour:'2-digit', minute:'2-digit'})}
-          </time>
-          <Show when={message().mine}>
-            <span class="chat-receipt" classList={{ 'is-read': message().read }} role="img" aria-label={status()} title={status()}>
-              <span aria-hidden="true">✓</span><Show when={message().read}><span aria-hidden="true">✓</span></Show>
-            </span>
-          </Show></div>
-        </div>
-        </article>
-      </>;
-    }}</Index></Match>
+    <Match when={!groups().length}><Empty>Сообщений пока нет.</Empty></Match>
+    <Match when={true}><Index each={groups()}>{group =>
+      <div class="chat-day-group">
+        <time class="chat-day" datetime={group().day}>{chatDay.format(group().at * 1000)}</time>
+        <Index each={group().items}>{message => <ChatMessage message={message()} contact={props.contact} mine={props.mine} />}</Index>
+      </div>
+    }</Index></Match>
   </Switch>;
 }
 

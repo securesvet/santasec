@@ -3,6 +3,7 @@ mod avatar;
 mod chat_image;
 mod chat_mail;
 mod draw;
+mod draw_schedule;
 mod game_links;
 mod html;
 mod mail;
@@ -218,6 +219,7 @@ fn backfill_owner_participant(
 #[derive(Deserialize)]
 struct Create {
     settings: Settings,
+    draw_at: Option<i64>,
     #[serde(default)]
     quick: bool,
     #[serde(default)]
@@ -240,6 +242,9 @@ async fn create(
             }
             avatar::save(&transaction, &mut input.settings.avatar)?;
             let mut game = Game::new(input.settings.validate()?, false);
+            if input.draw_at.is_some() {
+                game.schedule_draw(input.draw_at)?;
+            }
             for mut card in input.players {
                 avatar::save(&transaction, &mut card.avatar)?;
                 game.add(card, false)?;
@@ -456,6 +461,9 @@ enum Action {
     Settings {
         settings: Settings,
     },
+    ScheduleDraw {
+        at: Option<i64>,
+    },
     DrawPreview {
         pins: BTreeMap<String, Id>,
     },
@@ -608,9 +616,16 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
             changed = false;
             json!({"pairs": game.find_draw(&parse_pins(pins)?)?})
         }
+        (role, Action::ScheduleDraw { at }) if role.manager() && !game.quick => {
+            game.schedule_draw(at)?;
+            game.view(role, mail)
+        }
         (role, Action::Draw { pins })
             if role.manager() && !game.quick && (role == Role::Owner || pins.is_empty()) =>
         {
+            if !game.pairs.is_empty() {
+                return Err(ApiError::bad("Жеребьёвка уже проведена."));
+            }
             game.publish(&parse_pins(pins)?)?;
             game.view(role, mail)
         }
@@ -1048,6 +1063,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut db = Connection::open(database)?;
     db.busy_timeout(Duration::from_secs(4))?;
     db.execute_batch(GAME_SCHEMA)?;
+    db.execute_batch(draw_schedule::SCHEMA)?;
     db.execute_batch(chat_image::SCHEMA)?;
     db.execute_batch(game_links::SCHEMA)?;
     game_links::backfill(&mut db).map_err(|error| std::io::Error::other(error.1))?;
@@ -1064,6 +1080,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         public: PathBuf::from(env::var("PUBLIC_DIR").unwrap_or_else(|_| "public".into())),
     };
     tokio::spawn(chat_mail::deliver(app.clone()));
+    tokio::spawn(draw_schedule::run(app.clone()));
     let address = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let router = Router::new()
         .route("/", get(home_document))
