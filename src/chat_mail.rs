@@ -118,21 +118,21 @@ pub fn resolve(db: &Connection, email: &str, payload: &str) -> ApiResult<Option<
         return Ok(None);
     }
     let (game, role) = crate::game_from(db, job.member)?;
-    let crate::Role::Player(id) = role else {
-        return Ok(None);
-    };
     let slug = crate::game_links::slug_for(db, game.owner)?;
     let notice = if let Some(message) = job.message {
-        let Some((dialog, preview)) = game.message_preview(message, id) else {
+        let Some((path, preview)) = game.message_preview(message, role) else {
             return Ok(None);
         };
         let settings = notifications::preferences(db, email)?;
         Notice::Chat {
             title: game.settings.title,
-            href: format!("/game/{slug}/play#chat/{dialog}"),
+            href: format!("/game/{slug}/{path}"),
             preview: settings.previews.then_some(preview),
         }
     } else {
+        let crate::Role::Player(id) = role else {
+            return Ok(None);
+        };
         if !game.pairs.contains_key(&id) {
             return Ok(None);
         }

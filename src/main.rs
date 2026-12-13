@@ -23,9 +23,10 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use draw::{Id, Pairs};
 use mail::Mail;
-use model::{Card, ChatInput, ChatNotification, ChatOutcome, Game, Role, Settings};
+use model::{Card, ChatAudience, ChatInput, ChatNotification, ChatOutcome, Game, Role, Settings};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -293,6 +294,35 @@ async fn view(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Valu
     .await
 }
 
+async fn invitation_preview(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let key = auth(&headers)?;
+    app.database(move |db| {
+        let (game, role) = game_from(db, key)?;
+        if role != Role::Join {
+            return Err(ApiError::missing());
+        }
+        let already_joined = if let Some(email) = account::current(db, &headers)? {
+            account::membership(db, &game, &email, Some("play"))?.is_some()
+        } else {
+            false
+        };
+        let settings = &game.settings;
+        let avatar = if let Some(id) = avatar::stored_id(&settings.avatar) {
+            avatar::jpeg(db, id)?
+                .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
+                .unwrap_or_default()
+        } else {
+            settings.avatar.clone()
+        };
+        Ok(Json(json!({
+            "settings": {"title": settings.title, "avatar": avatar, "budget": settings.budget, "date": settings.date},
+            "players": game.players.values().map(|player| &player.card.name).collect::<Vec<_>>(),
+            "count": game.players.len(), "drawn": !game.pairs.is_empty(), "draw_at": game.draw_at(),
+            "slug": game_links::slug_for(db, game.owner)?, "already_joined": already_joined,
+        })))
+    }).await
+}
+
 async fn stats(State(app): State<App>) -> ApiResult<Json<Value>> {
     app.database(|db| {
         let (received, registered): (i64, i64) = db
@@ -369,20 +399,33 @@ fn annotate_game_view(
 }
 
 fn notify_chat(db: &Connection, game: &Game, notice: ChatNotification) -> ApiResult<()> {
-    let member = game.players[&notice.recipient].key;
-    let Some(email) = account::linked_email(db, member)? else {
-        return Ok(());
+    let (recipients, sender) = match notice.audience {
+        ChatAudience::Player(id) => (vec![(game.players[&id].key, Role::Player(id))], None),
+        ChatAudience::Organizers(id) => (
+            std::iter::once((game.owner, Role::Owner))
+                .chain(game.cohosts.iter().map(|&key| (key, Role::CoHost)))
+                .collect(),
+            account::linked_email(db, game.players[&id].key)?,
+        ),
     };
-    if !notifications::allowed(db, &email, notifications::Kind::Message)? {
-        return Ok(());
-    }
-    let (dialog, _) = game
-        .message_preview(notice.message, notice.recipient)
-        .ok_or_else(ApiError::missing)?;
     let slug = game_links::slug_for(db, game.owner)?;
-    let href = format!("/game/{slug}/play#chat/{dialog}");
-    notifications::push(db, &email, "Новое сообщение", &game.settings.title, &href)?;
-    chat_mail::enqueue_member(db, &email, member, Some(notice.message), dialog)
+    let mut notified = BTreeSet::new();
+    for (member, role) in recipients {
+        if let Some(email) = account::linked_email(db, member)?
+            && sender.as_deref() != Some(&email)
+            && notified.insert(email.clone())
+            && notifications::allowed(db, &email, notifications::Kind::Message)?
+        {
+            let (path, _) = game
+                .message_preview(notice.message, role)
+                .ok_or_else(ApiError::missing)?;
+            let href = format!("/game/{slug}/{path}");
+            notifications::push(db, &email, "Новое сообщение", &game.settings.title, &href)?;
+            let thread = path.rsplit('/').next().unwrap_or(&path);
+            chat_mail::enqueue_member(db, &email, member, Some(notice.message), thread)?;
+        }
+    }
+    Ok(())
 }
 
 fn finish_chat(tx: &Transaction<'_>, game: &Game, chat: ChatOutcome) -> ApiResult<Json<Value>> {
@@ -568,9 +611,12 @@ fn apply(game: &mut Game, role: Role, action: Action, mail: bool) -> ApiResult<(
         }
         (role, Action::Settings { settings }) if role.manager() && !game.quick => {
             let settings = settings.validate()?;
-            if !game.pairs.is_empty() && settings.circle != game.settings.circle {
+            if !game.pairs.is_empty()
+                && (settings.circle != game.settings.circle
+                    || settings.reciprocal != game.settings.reciprocal)
+            {
                 return Err(ApiError::bad(
-                    "Чтобы изменить круговую жеребьёвку, сначала сбросьте результаты.",
+                    "Чтобы изменить режим жеребьёвки, сначала сбросьте результаты.",
                 ));
             }
             if settings.questions != game.settings.questions {
@@ -1198,6 +1244,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/privacy", get(index))
         .route("/api/games", post(create))
         .route("/api/game", get(view))
+        .route("/api/game/invitation", get(invitation_preview))
         .route("/api/chat/images/{id}", get(chat_image::file))
         .route(
             "/api/chat/images",
@@ -1264,6 +1311,172 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn anonymous_preview_accepts_lobby_links_and_only_shows_game_and_names() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for schema in [
+            GAME_SCHEMA,
+            account::SCHEMA,
+            avatar::SCHEMA,
+            game_links::SCHEMA,
+        ] {
+            db.execute_batch(schema).unwrap();
+        }
+        let mut game = Game::new(
+            Settings {
+                title: "Подарки коллегам".into(),
+                avatar: "fox".into(),
+                address: true,
+                rules: "Закрытые правила".into(),
+                reciprocal: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let (_, player) = game
+            .add(
+                Card {
+                    name: "Участник".into(),
+                    email: "member@example.test".into(),
+                    wishes: "Секретное пожелание".into(),
+                    address: "Частный адрес".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let tx = db.transaction().unwrap();
+        save(&tx, &game).unwrap();
+        tx.commit().unwrap();
+        let app = App {
+            db: Arc::new(Mutex::new(db)),
+            public: "public".into(),
+            mail: None,
+            code_key: account::code_key(),
+        };
+        let headers = |token| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {token}").parse().unwrap(),
+            );
+            headers
+        };
+        let Json(preview) = invitation_preview(State(app.clone()), headers(game.lobby))
+            .await
+            .unwrap();
+        assert_eq!(preview["players"], json!(["Участник"]));
+        assert_eq!(preview["settings"]["avatar"], "fox");
+        assert_eq!(preview["settings"].as_object().unwrap().len(), 4);
+        assert_eq!(preview["drawn"], false);
+        for token in [game.owner, player, Uuid::new_v4()] {
+            assert_eq!(
+                invitation_preview(State(app.clone()), headers(token))
+                    .await
+                    .unwrap_err()
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(
+            view(State(app), headers(game.lobby)).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn reciprocal_partners_have_two_separate_dialogs() {
+        let mut game = Game::new(
+            Settings {
+                reciprocal: true,
+                ..Default::default()
+            },
+            false,
+        );
+        let mut players = Vec::new();
+        for name in ["Аня", "Борис", "Вера", "Глеб"] {
+            players.push(
+                game.add(
+                    Card {
+                        name: name.into(),
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap()
+                .0,
+            );
+        }
+        let [a, b, c, d] = players.try_into().unwrap();
+        game.publish(&Pairs::from([(a, b)])).unwrap();
+        game.players.get_mut(&a).unwrap().revealed = true;
+        game.players.get_mut(&b).unwrap().revealed = true;
+        assert!(
+            !game.view(Role::Player(a), false)["settings"]
+                .as_object()
+                .unwrap()
+                .contains_key("reciprocal")
+        );
+        assert_eq!(
+            game.view(Role::Player(a), false)["recipient"]["name"],
+            "Борис"
+        );
+        assert!(
+            !game
+                .view(Role::Player(a), false)
+                .as_object()
+                .unwrap()
+                .contains_key("pairs")
+        );
+
+        let mut chat = |id, name, text| {
+            game.chat(
+                Role::Player(id),
+                ChatInput {
+                    name,
+                    target: None,
+                    text,
+                    image: None,
+                    mark_read: false,
+                },
+            )
+            .unwrap()
+        };
+        chat(a, "recipient", Some("Для подопечного"));
+        chat(a, "santa", Some("Для Санты"));
+        assert_eq!(
+            chat(b, "santa", None).messages[0]["text"],
+            "Для подопечного"
+        );
+        assert_eq!(chat(b, "recipient", None).messages[0]["text"], "Для Санты");
+        assert_eq!(chat(b, "santa", None).messages.as_array().unwrap().len(), 1);
+        assert_eq!(
+            chat(b, "recipient", None)
+                .messages
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        game.remove(b).unwrap();
+        assert_eq!(game.pairs, Pairs::from([(c, d), (d, c)]));
+        assert!(game.add_late().is_err());
+        let new = game
+            .add(
+                Card {
+                    name: "Даша".into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap()
+            .0;
+        game.add_late().unwrap();
+        assert_eq!(game.pairs[&a], new);
+        assert_eq!(game.pairs[&new], a);
+    }
 
     #[test]
     fn draw_endpoint_reads_numeric_ids_from_json_object_keys() {
@@ -1466,7 +1679,7 @@ mod tests {
         assert_eq!(
             call(
                 recipient,
-                json!({"op":"chat","channel":"host","text":"Ответ"})
+                json!({"op":"chat","channel":"host","target":third,"text":"Чужой диалог"})
             )
             .await
             .unwrap_err()
@@ -1640,6 +1853,58 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
+
+        let Json(question) = call(
+            recipient,
+            json!({"op":"chat","channel":"host","text":"Когда обмениваемся?"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(question[1]["mine"], true);
+        let Json(inbox) = call(
+            cohost,
+            json!({"op":"chat","channel":"host","target":second}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(inbox[1]["text"], "Когда обмениваемся?");
+        let Json(unrelated) = call(stranger, json!({"op":"chat","channel":"host"}))
+            .await
+            .unwrap();
+        assert_eq!(unrelated, json!([]));
+        let Json(reply) = call(
+            owner,
+            json!({"op":"chat","channel":"host","target":second,"text":"В субботу"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply[2]["text"], "В субботу");
+        app.database(move |db| {
+            for email in ["owner@example.test", "cohost@example.test"] {
+                let job: String = db
+                    .query_row(
+                        "SELECT payload FROM chat_mail WHERE email=?1 ORDER BY id DESC LIMIT 1",
+                        [email],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let Some(mail::Notice::Chat {
+                    href,
+                    preview: Some(preview),
+                    ..
+                }) = chat_mail::resolve(db, email, &job)?
+                else {
+                    panic!()
+                };
+                assert!(href.ends_with(&format!("/manage#chat/{second}")));
+                assert_eq!(preview.sender, "Подопечный");
+                assert_eq!(preview.text, "Когда обмениваемся?");
+                assert!(chat_mail::resolve(db, "stranger@example.test", &job)?.is_none());
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

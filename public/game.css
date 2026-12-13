@@ -64,6 +64,8 @@ body.game-festive { background: #172f25; }
 .game-roster { margin: 0; }
 .game-roster li { min-height: 69px; padding-block: 12px; }
 .roster-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.invite-actions { margin: 8px; }
+.game-roster > .roster-name strong { min-width: 0; overflow-wrap: anywhere; }
 .roster-you { margin-inline-start: 7px; color: var(--muted); font-size: .79rem; }
 .card-status { display: inline-flex; gap: 6px; align-items: baseline; color: var(--muted); font-size: .84rem; }
 .card-status span { font-size: 1.04em; font-weight: 650; color: #375c49; }
@@ -514,7 +516,6 @@ body:has(.avatar-crop[open]) { overflow: hidden; }
 .chat-image-draft span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-image-draft .btn { min-width: 44px; padding-inline: 8px; font-size: 1.15rem; }
 .chat-image-preparing { width: 48px; height: 48px; }
-.chat-readonly { color: var(--muted); font-size: .9rem; text-align: center; padding: 4px 0; }
 
 body { overflow-x: clip; }
 body.game-festive .app { z-index: 1; }

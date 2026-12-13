@@ -9,6 +9,7 @@ base64 = "0.23"
 dotenvy = "0.15"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+petgraph = { version = "0.8.3", default-features = false, features = ["std"] }
 rand = "0.10"
 ring = "0.17"
 rusqlite = { version = "0.41", features = ["bundled"] }

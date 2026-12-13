@@ -1,3 +1,4 @@
+use petgraph::{algo::maximum_matching, graph::UnGraph};
 use rand::seq::SliceRandom;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,6 +7,49 @@ pub type Pairs = BTreeMap<Id, Id>;
 
 pub fn allowed(rules: &[(Id, Id)], from: Id, to: Id) -> bool {
     from != to && !rules.contains(&(from, to))
+}
+
+pub fn mutual_pairs(ids: &[Id], rules: &[(Id, Id)], locks: &Pairs) -> Option<Pairs> {
+    if ids.len() < 2 || !ids.len().is_multiple_of(2) {
+        return None;
+    }
+    let blocked: BTreeSet<_> = rules.iter().copied().collect();
+    let compatible = |a, b| a != b && !blocked.contains(&(a, b)) && !blocked.contains(&(b, a));
+    let mut pairs = Pairs::new();
+    for (&a, &b) in locks {
+        if !ids.contains(&a)
+            || !ids.contains(&b)
+            || !compatible(a, b)
+            || pairs.insert(a, b).is_some_and(|other| other != b)
+            || pairs.insert(b, a).is_some_and(|other| other != a)
+        {
+            return None;
+        }
+    }
+    let mut free: Vec<_> = ids
+        .iter()
+        .copied()
+        .filter(|id| !pairs.contains_key(id))
+        .collect();
+    free.shuffle(&mut rand::rng());
+    let mut graph = UnGraph::new_undirected();
+    let nodes: Vec<_> = free.into_iter().map(|id| graph.add_node(id)).collect();
+    for (index, &a) in nodes.iter().enumerate() {
+        for &b in &nodes[index + 1..] {
+            if compatible(graph[a], graph[b]) {
+                graph.add_edge(a, b, ());
+            }
+        }
+    }
+    let matching = maximum_matching(&graph);
+    if !matching.is_perfect() {
+        return None;
+    }
+    for (a, b) in matching.edges() {
+        pairs.insert(graph[a], graph[b]);
+        pairs.insert(graph[b], graph[a]);
+    }
+    Some(pairs)
 }
 
 fn closes_early(pairs: &Pairs, count: usize) -> bool {
@@ -173,5 +217,25 @@ mod tests {
     fn impossible_draw_returns_none() {
         assert!(distribute(&[1, 2, 3], &[(1, 2), (1, 3)], false, &Pairs::new()).is_none());
         assert!(distribute(&[1, 2, 3, 4], &[], true, &Pairs::from([(1, 2), (2, 1)])).is_none());
+    }
+
+    #[test]
+    fn mutual_pairs_complete_pins_and_honor_both_directions() {
+        let ids = [1, 2, 3, 4, 5, 6];
+        let rules = [(4, 3), (3, 5)];
+        let pairs = mutual_pairs(&ids, &rules, &Pairs::from([(1, 2)])).unwrap();
+        assert_eq!(
+            pairs,
+            Pairs::from([(1, 2), (2, 1), (3, 6), (4, 5), (5, 4), (6, 3)])
+        );
+        assert!(mutual_pairs(&ids, &rules, &Pairs::from([(1, 2), (2, 3)])).is_none());
+        assert!(mutual_pairs(&ids, &rules, &Pairs::from([(3, 4)])).is_none());
+        assert!(mutual_pairs(&ids[..5], &rules, &Pairs::new()).is_none());
+        assert_eq!(
+            mutual_pairs(&ids[..2], &[], &Pairs::from([(1, 2)]))
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }

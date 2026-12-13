@@ -115,6 +115,8 @@ function formatBudget(value) {
 
 function SettingsFields(props) {
   const settings = () => props.settings || {};
+  const [selectedMode, setSelectedMode] = createSignal();
+  const mode = () => selectedMode() ?? (settings().reciprocal ? 'reciprocal' : settings().circle === false ? 'random' : 'circle');
   return <>
     <Input label="Название игры" name="title" value={settings().title} maxLength={90} required placeholder="Например, Зимний обмен" />
     <PortraitPicker avatar={settings().avatar} name={settings().title} label="Аватарка игры" />
@@ -123,7 +125,16 @@ function SettingsFields(props) {
       <Input label="Дата обмена" name="date" value={settings().date ?? nextExchangeDate()} type="date" />
     </div>
     <Area label="Правила обмена" name="rules" value={settings().rules} maxLength={2000} placeholder="Где и когда вручим подарки?" />
-    <Check name="circle" checked={settings().circle ?? true}>Круговая жеребьёвка</Check>
+    <label class="field">Режим жеребьёвки
+      <select name="draw-mode" onChange={event => setSelectedMode(event.currentTarget.value)}>
+        <option value="circle" selected={mode() === 'circle'}>Круговая жеребьёвка</option>
+        <option value="reciprocal" selected={mode() === 'reciprocal'}>Взаимные пары</option>
+        <option value="random" selected={mode() === 'random'}>Случайное распределение</option>
+      </select>
+    </label>
+    <Show when={mode() === 'reciprocal'}>
+      <p class="small">Участники дарят подарки друг другу внутри пары. Нужно чётное число участников.</p>
+    </Show>
     <details class="line-section"><summary>Дополнительные настройки</summary>
       <Check name="address" checked={settings().address}>Запрашивать адрес для доставки</Check>
       <Area label="Вопросы для анкеты · до 10, по одному в строке" name="questions"
@@ -344,14 +355,37 @@ function GameHeading(props) {
 }
 
 function Join(props) {
-  const d = () => props.state.data;
-  return <><PageHeading title={d().settings.title} lead="Приглашение в игру" avatar={d().settings.avatar} />
-    <div class="single stack">
-      <Show when={d().drawn} fallback={<Panel title="Моя карточка">
-        <ScheduledDraw at={d().draw_at} />
-        <Form action="join"><CardFields settings={d().settings} card={props.state.account} email={null} pickAvatar /><div><Submit>Готово</Submit></div></Form>
-      </Panel>}>
-        <Panel title="Жеребьёвка проведена"><p>Попросите организатора прислать вашу личную ссылку.</p></Panel>
+  const s = () => props.state;
+  const d = () => s().data;
+  return <><PageHeading title={d().settings.title} lead={drawStatus(d().drawn)} avatar={d().settings.avatar} />
+    <div class="stack">
+      <Show when={s().route.panel === 'apply' && s().account?.email} fallback={
+        <div class="columns">
+          <Panel title="Жеребьёвка">
+            <GameInfo settings={d().settings} />
+            <ScheduledDraw at={d().draw_at} />
+            <Show when={!d().drawn} fallback={<p>Приём участников завершён.</p>}>
+              <div class="actions invite-actions"><Button action="join-start" kind="primary">Принять участие <Garland /></Button></div>
+              <Show when={!s().account?.email}><p class="small">Для участия войдите по email.</p></Show>
+            </Show>
+          </Panel>
+          <Panel title={'Участники · ' + d().count}>
+            <Show when={d().players.length} fallback={<Empty>Пока никто не присоединился.</Empty>}>
+              <ul class="roster game-roster"><For each={d().players}>{name =>
+                <li class="roster-name"><Portrait name={name} hat={d().drawn} /><strong>{name}</strong></li>
+              }</For></ul>
+            </Show>
+          </Panel>
+        </div>
+      }>
+        <div class="single stack"><Show when={!d().drawn} fallback={
+          <Panel title="Приём участников завершён"><p>Попросите организатора прислать вашу личную ссылку.</p></Panel>
+        }>
+          <Panel title="Моя карточка">
+            <ScheduledDraw at={d().draw_at} />
+            <Form action="join"><CardFields settings={d().settings} card={s().account} email={null} pickAvatar /><div><Submit>Готово</Submit></div></Form>
+          </Panel>
+        </Show></div>
       </Show>
     </div>
   </>;
@@ -365,6 +399,7 @@ function PlayerBoard(props) {
       <section id="draw-info" class="panel stack">
         <h2>Жеребьёвка</h2><GameInfo settings={d().settings} />
         <ScheduledDraw at={d().draw_at} />
+        <div><Link href={playPath(s(), 'chat/host')} kind="quiet">Написать организатору</Link></div>
         <Show when={d().draw_published && !d().drawn}><p class="small">Ваше письмо появится после распределения новых участников.</p></Show>
         <Show when={props.locked}><p>Откройте письмо, чтобы перейти в диалог с подопечным.</p></Show>
       </section>
@@ -451,7 +486,7 @@ function ManagerRoster(props) {
                 </Show>
                 <Button action="renew-invitation" kind="quiet" value={player.id}>Новая ссылка</Button>
               </Show>
-              <Show when={!d().quick && d().drawn}><Link href={managePath(s(), 'chat/' + player.id)} kind="quiet">Чат</Link></Show>
+              <Show when={!d().quick}><Link href={managePath(s(), 'chat/' + player.id)} kind="quiet">Чат</Link></Show>
               <Show when={d().mail && player.email && (player.token || player.member && player.assigned) && (!d().drawn || player.assigned)}>
                 <Button action="mail" kind="quiet" value={player.id}>{player.assigned ? 'Отправить результат' : 'Отправить приглашение'}</Button>
               </Show>
@@ -469,9 +504,11 @@ function ManagerRoster(props) {
 }
 
 function Pairs(props) {
+  const reciprocal = () => props.state.data.settings.reciprocal;
   const entries = () => {
     const players = new Map(props.state.data.players.map(player => [player.id, player]));
-    return Object.entries(props.pairs).map(([from, to]) => [players.get(Number(from)), players.get(to)]).filter(([a, b]) => a && b);
+    return Object.entries(props.pairs).map(([from, to]) => [players.get(Number(from)), players.get(to)])
+      .filter(([a, b]) => a && b && (!reciprocal() || a.id < b.id));
   };
   const Member = p => <a class="pair-member" href={managePath(props.state, 'participant/' + p.player.id)}
     aria-label={'Профиль игрока ' + p.player.card.name}>
@@ -479,7 +516,8 @@ function Pairs(props) {
   </a>;
   return <Show when={entries().length} fallback={<Empty>Опубликованных пар пока нет.</Empty>}>
     <ul class="pairs-list"><For each={entries()}>{([from, to]) => <li>
-      <Member player={from} /><span class="pair-arrow" aria-hidden="true">→</span><span class="visually-hidden">дарит подарок</span><Member player={to} />
+      <Member player={from} /><span class="pair-arrow" aria-hidden="true">{reciprocal() ? '↔' : '→'}</span>
+      <span class="visually-hidden">{reciprocal() ? 'обменивается подарками с' : 'дарит подарок'}</span><Member player={to} />
     </li>}</For></ul>
   </Show>;
 }
@@ -637,7 +675,7 @@ function Manage(props) {
   const s = () => props.state;
   const d = () => s().data;
   const nav = () => [
-    ['draw', 'Жеребьёвка'], ...(d().drawn ? [['chat', 'Чат']] : []),
+    ['draw', 'Жеребьёвка'], ['chat', 'Чат'],
     ['settings', 'Настройки'], ...(d().owner ? [['history', 'История']] : []),
   ];
   const active = () => nav().some(([key]) => key === s().tab) ? s().tab : 'draw';
@@ -811,8 +849,8 @@ function Chat(props) {
   const contact = () => s().contacts.find(item => item.key === s().activeChat);
   const mine = () => s().route.name === 'manage'
     ? { avatar: s().account?.avatar, name: s().account?.name || 'Организатор' }
-    : s().activeChat === 'santa' ? s().data.card : null;
-  return <Show when={contact()} fallback={<Panel title="Чат"><p>Переписка откроется после жеребьёвки.</p></Panel>}>
+    : s().activeChat === 'recipient' ? null : s().data.card;
+  return <Show when={contact()} fallback={<Panel title="Чат"><p>В игре пока нет собеседников.</p></Panel>}>
     <section class="dialog-layout" aria-label="Переписка">
       <nav class="chat-contacts" aria-label="Диалоги"><Index each={s().contacts}>{item =>
         <button type="button" data-action="chat-select" data-value={item().key} aria-pressed={item().key === s().activeChat ? 'true' : 'false'}>
@@ -824,10 +862,7 @@ function Chat(props) {
           <Show when={contact().detail}><p>{contact().detail}</p></Show>
         </div></header>
         <div id="chat-log" class="chat-log" role="log"><Messages messages={props.messages} contact={contact()} mine={mine()} /></div>
-        <div class="chat-bottom"><Show when={contact().readOnly} fallback={
-          <Show when={contact().key} keyed><ChatComposer /></Show>}>
-          <p class="chat-readonly">Сообщения от организатора</p>
-        </Show></div>
+        <div class="chat-bottom"><Show when={contact().key} keyed><ChatComposer /></Show></div>
       </div>
     </section>
   </Show>;

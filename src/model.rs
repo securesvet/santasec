@@ -46,6 +46,7 @@ pub struct Settings {
     pub rules: String,
     pub address: bool,
     pub circle: bool,
+    pub reciprocal: bool,
     pub questions: Vec<String>,
 }
 
@@ -61,6 +62,7 @@ impl Default for Settings {
             rules: String::new(),
             address: false,
             circle: true,
+            reciprocal: false,
             questions: Vec::new(),
         }
     }
@@ -92,6 +94,9 @@ impl Settings {
             return Err(ApiError::bad("Укажите дату в календаре."));
         }
         self.rules = clean(&self.rules, 2000);
+        if self.reciprocal {
+            self.circle = false;
+        }
         self.questions = self
             .questions
             .iter()
@@ -100,6 +105,13 @@ impl Settings {
             .take(10)
             .collect();
         Ok(self)
+    }
+
+    fn participant_view(&self) -> Value {
+        json!({
+            "title": self.title, "avatar": self.avatar, "budget": self.budget, "date": self.date,
+            "rules": self.rules, "address": self.address, "questions": self.questions,
+        })
     }
 }
 
@@ -271,8 +283,13 @@ pub struct ChatInput<'a> {
 }
 
 pub struct ChatNotification {
-    pub recipient: Id,
+    pub audience: ChatAudience,
     pub message: Uuid,
+}
+
+pub enum ChatAudience {
+    Player(Id),
+    Organizers(Id),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -393,8 +410,22 @@ impl Game {
         if ids.len() < 2 {
             return Err(ApiError::bad("Добавьте хотя бы двух участников."));
         }
+        if self.settings.reciprocal {
+            return self.find_mutual_pairs(&ids, pins);
+        }
         draw::distribute(&ids, &self.rules, self.settings.circle, pins).ok_or_else(|| {
             ApiError::bad("Не удалось распределить участников. Проверьте ручные назначения и настройку круга.")
+        })
+    }
+
+    fn find_mutual_pairs(&self, ids: &[Id], pins: &Pairs) -> Result<Pairs, ApiError> {
+        if !ids.len().is_multiple_of(2) {
+            return Err(ApiError::bad(
+                "Для взаимных пар нужно чётное число участников.",
+            ));
+        }
+        draw::mutual_pairs(ids, &self.rules, pins).ok_or_else(|| {
+            ApiError::bad("Не удалось составить взаимные пары. Проверьте ручные назначения и ограничения игры.")
         })
     }
 
@@ -439,6 +470,12 @@ impl Game {
             .collect();
         if self.pairs.is_empty() || pending.is_empty() {
             return Err(ApiError::bad("Нет новых участников для распределения."));
+        }
+        if self.settings.reciprocal {
+            let matches = self.find_mutual_pairs(&pending, &Pairs::new())?;
+            self.pairs.extend(matches);
+            self.event("Новые участники разыграны между собой");
+            return Ok(());
         }
         if pending.len() > 1
             && !self.settings.circle
@@ -502,7 +539,16 @@ impl Game {
         if !self.players.contains_key(&id) {
             return Err(ApiError::missing());
         }
-        if let Some(&next) = self.pairs.get(&id) {
+        if let Some(&partner) = self.pairs.get(&id).filter(|_| self.settings.reciprocal) {
+            self.pairs.remove(&id);
+            self.pairs.remove(&partner);
+            self.messages
+                .retain(|message| message.channel != format!("pair:{partner}"));
+            let player = self.players.get_mut(&partner).unwrap();
+            player.revealed = false;
+            player.sent = false;
+            player.received = false;
+        } else if let Some(&next) = self.pairs.get(&id) {
             let previous = self
                 .pairs
                 .iter()
@@ -538,10 +584,9 @@ impl Game {
             image,
             mark_read,
         } = input;
-        if self.quick || self.pairs.is_empty() || (name != "host" && target.is_some()) {
+        if self.quick || (name != "host" && target.is_some()) {
             return Err(ApiError::missing());
         }
-        let mut read_only = false;
         let (channel, author, label, destination) = match (role, name) {
             (Role::Player(id), "recipient") => {
                 let recipient = self
@@ -553,7 +598,7 @@ impl Game {
                     format!("pair:{id}"),
                     id.to_string(),
                     "Тайный Санта",
-                    Some(*recipient),
+                    ChatAudience::Player(*recipient),
                 )
             }
             (Role::Player(id), "santa") => {
@@ -566,13 +611,15 @@ impl Game {
                     format!("pair:{giver}"),
                     id.to_string(),
                     "Подопечный",
-                    Some(giver),
+                    ChatAudience::Player(giver),
                 )
             }
-            (Role::Player(id), "host") if target.is_none() && self.has_host_message(id) => {
-                read_only = true;
-                (format!("host:{id}"), id.to_string(), "Подопечный", None)
-            }
+            (Role::Player(id), "host") if target.is_none() => (
+                format!("host:{id}"),
+                id.to_string(),
+                "Участник",
+                ChatAudience::Organizers(id),
+            ),
             (role, "host") if role.manager() => {
                 let id = target
                     .filter(|id| self.players.contains_key(id))
@@ -581,7 +628,7 @@ impl Game {
                     format!("host:{id}"),
                     "host".into(),
                     "Организаторы игры",
-                    Some(id),
+                    ChatAudience::Player(id),
                 )
             }
             _ => return Err(ApiError::missing()),
@@ -590,9 +637,6 @@ impl Game {
         let mut changed = false;
         let mut discarded_image = None;
         if text.is_some() || image.is_some() {
-            if read_only {
-                return Err(ApiError::missing());
-            }
             let text = clean(text.unwrap_or_default(), 3000);
             if text.is_empty() && image.is_none() {
                 return Err(ApiError::bad("Введите сообщение."));
@@ -601,8 +645,8 @@ impl Game {
                 discarded_image = self.messages.remove(0).image.map(|image| image.id);
             }
             let id = token();
-            notification = destination.map(|recipient| ChatNotification {
-                recipient,
+            notification = Some(ChatNotification {
+                audience: destination,
                 message: id,
             });
             self.messages.push(Message {
@@ -639,27 +683,50 @@ impl Game {
     pub fn message_preview(
         &self,
         id: Uuid,
-        recipient: Id,
-    ) -> Option<(&'static str, crate::mail::ChatPreview)> {
-        if self.pairs.is_empty() {
-            return None;
-        }
+        recipient: Role,
+    ) -> Option<(String, crate::mail::ChatPreview)> {
         let m = self.messages.iter().find(|m| m.id == Some(id))?;
         let (kind, raw) = m.channel.split_once(':')?;
         let source = raw.parse::<Id>().ok()?;
-        let (dialog, sender, avatar) = match kind {
-            "host" if source == recipient && m.author == "host" => {
-                ("host", "Организаторы игры".to_owned(), String::new())
+        let (path, sender, avatar) = match (recipient, kind) {
+            (role, "host") if role.manager() && m.author == raw => {
+                let card = &self.players.get(&source)?.card;
+                (
+                    format!("manage#chat/{source}"),
+                    card.name.clone(),
+                    card.avatar.clone(),
+                )
             }
-            "pair" if self.pairs.get(&source) == Some(&recipient) && m.author == raw => {
-                ("santa", "Тайный Санта".to_owned(), "santa".to_owned())
+            (Role::Player(recipient), "host") if source == recipient && m.author == "host" => (
+                "play#chat/host".into(),
+                "Организаторы игры".to_owned(),
+                String::new(),
+            ),
+            (Role::Player(recipient), "pair")
+                if self.pairs.get(&source) == Some(&recipient) && m.author == raw =>
+            {
+                (
+                    "play#chat/santa".into(),
+                    "Тайный Санта".to_owned(),
+                    "santa".to_owned(),
+                )
             }
-            "pair" if source == recipient && self.pairs.get(&source)?.to_string() == m.author => {
+            (Role::Player(recipient), "pair")
+                if source == recipient && self.pairs.get(&source)?.to_string() == m.author =>
+            {
                 let card = &self.players.get(self.pairs.get(&source)?)?.card;
                 if self.players.get(&source)?.revealed {
-                    ("recipient", card.name.clone(), card.avatar.clone())
+                    (
+                        "play#chat/recipient".into(),
+                        card.name.clone(),
+                        card.avatar.clone(),
+                    )
                 } else {
-                    ("recipient", "Подопечный".to_owned(), String::new())
+                    (
+                        "play#chat/recipient".into(),
+                        "Подопечный".to_owned(),
+                        String::new(),
+                    )
                 }
             }
             _ => return None,
@@ -670,7 +737,7 @@ impl Game {
             (None, _) => m.text.clone(),
         };
         Some((
-            dialog,
+            path,
             crate::mail::ChatPreview {
                 sender,
                 avatar,
@@ -686,7 +753,7 @@ impl Game {
     }
 
     pub fn chat_image_viewers(&self, image: Uuid) -> Option<Vec<Uuid>> {
-        if self.quick || self.pairs.is_empty() {
+        if self.quick {
             return None;
         }
         let message = self
@@ -715,20 +782,9 @@ impl Game {
         }
     }
 
-    fn has_host_message(&self, id: Id) -> bool {
-        let channel = format!("host:{id}");
-        self.messages
-            .iter()
-            .any(|message| message.channel == channel && message.author == "host")
-    }
-
     pub fn view(&self, role: Role, mail: bool) -> Value {
         let drawn = !self.pairs.is_empty();
-        let draw_at = self
-            .draw_schedule
-            .as_ref()
-            .filter(|schedule| schedule.error.is_none())
-            .map(|schedule| schedule.at);
+        let draw_at = self.draw_at();
         let pending = self.players.len().saturating_sub(self.pairs.len());
         let manager = |owner: bool| {
             json!({
@@ -744,7 +800,7 @@ impl Game {
             Role::Owner => manager(true),
             Role::CoHost => manager(false),
             Role::Join => {
-                json!({"settings": self.settings, "count": self.players.len(), "drawn": drawn, "draw_at": draw_at})
+                json!({"settings": self.settings.participant_view(), "count": self.players.len(), "drawn": drawn, "draw_at": draw_at})
             }
             Role::Results => json!({"title": self.settings.title}),
             Role::Player(id) => {
@@ -760,10 +816,10 @@ impl Game {
                     self.players.values().map(Player::roster_entry).collect()
                 };
                 json!({
-                    "settings": self.settings, "quick": self.quick, "drawn": self.pairs.contains_key(&id),
+                    "settings": self.settings.participant_view(), "quick": self.quick, "drawn": self.pairs.contains_key(&id),
                     "draw_published": drawn, "filled": p.filled(), "player_id": id, "players": roster,
                     "draw_at": draw_at,
-                    "host_chat": drawn && self.has_host_message(id),
+                    "host_chat": !self.quick,
                     "recipient_id": self.pairs.get(&id).filter(|_| p.revealed),
                     "card": p.safe_card(self.settings.address), "email": p.card.email,
                     "sent": p.sent, "received": p.received, "joined": p.joined, "recipient":
@@ -771,5 +827,12 @@ impl Game {
                 })
             }
         }
+    }
+
+    pub fn draw_at(&self) -> Option<i64> {
+        self.draw_schedule
+            .as_ref()
+            .filter(|schedule| schedule.error.is_none())
+            .map(|schedule| schedule.at)
     }
 }

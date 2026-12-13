@@ -3,7 +3,7 @@ import { render as mountSolid } from 'solid-js/web';
 import { AccountControls, RecipientCard, Screen } from './views.jsx';
 import { uploadPortrait } from './avatar-crop.jsx';
 import { previewTreeInFrame } from './tree-home-preview.jsx';
-import { gamePath, legacyPath as url, validGameSlug } from './game-links.js';
+import { gamePath, invitePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
 import { envelope, portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
 import { readDrawDate } from './draw-schedule.js';
@@ -138,9 +138,9 @@ async function loadSantaCount() {
   } catch { /* The statistic is optional when the API is unavailable. */ }
 }
 
-function requireLogin() {
+function requireLogin(destination = location.pathname + location.search + location.hash) {
   try {
-    sessionStorage.setItem(loginDestinationKey, location.pathname + location.search + location.hash);
+    sessionStorage.setItem(loginDestinationKey, destination);
   } catch { /* The games page is the fallback after login. */ }
   location.replace('/login');
 }
@@ -164,7 +164,7 @@ function configureGamePanel() {
   if (name === 'manage' && !data.drawn) shownPairs = null;
   if (panel !== 'chat') return;
   if (name === 'play') activeChat = detail || '';
-  if (name === 'manage' && data.drawn && !data.quick) {
+  if (name === 'manage' && !data.quick) {
     tab = 'chat';
     activeChat = detail ? 'host:' + detail : '';
   }
@@ -228,7 +228,7 @@ async function navigate(initial = false) {
     try {
       const session = await accountRequest();
       if (generation !== current) return;
-      if (!session.email && !['login', 'privacy', 'trees'].includes(name)) return requireLogin();
+      if (!session.email && !['login', 'privacy', 'trees', 'join'].includes(name)) return requireLogin();
       account = session;
       renderProfileMenu();
       if (name === 'games') accountGames = await accountRequest('/games');
@@ -252,7 +252,8 @@ async function navigate(initial = false) {
         name = route.name = resolved.role;
         token = route.token = resolved.token;
       }
-      const loaded = await request('game', null, token);
+      const preview = name === 'join' && (!account?.email || panel !== 'apply');
+      const loaded = await request(preview ? 'game/invitation' : 'game', null, token);
       if (generation !== current) return;
       if (loaded.invitation) {
         app.inert = false;
@@ -368,9 +369,10 @@ async function loadNotifications() {
 }
 
 function readSettings(fields) {
+  const mode = fields.get('draw-mode');
   return {
     title: fields.get('title'), avatar: fields.get('avatar') || '', budget: fields.get('budget'), date: fields.get('date'),
-    rules: fields.get('rules'), address: fields.has('address'), circle: fields.has('circle'),
+    rules: fields.get('rules'), address: fields.has('address'), circle: mode === 'circle', reciprocal: mode === 'reciprocal',
     questions: fields.get('questions').split('\n').map(s => s.trim()).filter(Boolean),
   };
 }
@@ -420,16 +422,16 @@ async function packCard(card, destination) {
 }
 
 function chatContacts(role = route.name) {
-  if (role === 'manage') return data.drawn ? data.players.map(p => ({
+  if (role === 'manage') return data.players.map(p => ({
     key: 'host:' + p.id, name: p.card.name, avatar: p.card.avatar,
-  })) : [];
+  }));
   const contacts = [];
   if (data.recipient) contacts.push({
     key: 'recipient', name: data.recipient.name, avatar: data.recipient.avatar, detail: 'Ваш подопечный',
   });
   if (data.drawn) contacts.push({ key: 'santa', name: 'Мой Тайный Санта' });
   if (data.host_chat) contacts.push({
-    key: 'host', name: 'Организаторы игры', readOnly: true,
+    key: 'host', name: 'Организаторы игры',
   });
   return contacts;
 }
@@ -662,6 +664,12 @@ async function handleSubmit(form, fields) {
 
 async function handleClick(type, value) {
   switch (type) {
+    case 'join-start': {
+      const destination = invitePath(route.slug, 'join', route.token) + '/apply';
+      if (!account?.email) requireLogin(destination);
+      else location.assign(destination);
+      break;
+    }
     case 'chat-select':
       activeChat = value;
       render();
