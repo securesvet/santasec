@@ -18,6 +18,11 @@ pub const SCHEMA: &str = "
         id TEXT PRIMARY KEY, game_id TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
         jpeg BLOB NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS chat_uploads (
+        id TEXT PRIMARY KEY REFERENCES chat_images(id) ON DELETE CASCADE,
+        email TEXT NOT NULL, bytes INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS chat_uploads_owner ON chat_uploads(email);
     CREATE INDEX IF NOT EXISTS chat_images_game ON chat_images(game_id);
 ";
 
@@ -35,18 +40,25 @@ pub async fn upload(
     Json(input): Json<Upload>,
 ) -> ApiResult<Json<Value>> {
     let key = auth(&headers)?;
-    let email = app
-        .database(move |db| account::signed_in(db, &headers))
+    let initial = headers.clone();
+    app.database(move |db| account::signed_in(db, &initial))
         .await?;
-    let photo = tokio::task::spawn_blocking(move || prepare_photo(&input.photo))
-        .await
-        .map_err(ApiError::internal)??;
+    let photo = prepare_photo(input.photo).await?;
     app.database(move |db| {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApiError::internal)?;
         let (mut game, role) = game_from(&tx, key)?;
-        account::claim(&tx, &game, role, key, &email)?;
+        let email = account::signed_in(&tx, &headers)?;
+        account::authorize(&tx, role, key, &email)?;
+        let used = tx
+            .query_row(
+                "SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM chat_uploads WHERE email=?1",
+                [&email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(ApiError::internal)?;
+        crate::photo::quota(used, photo.jpeg.len(), 100, 100)?;
         let image = ChatImage {
             id: Uuid::new_v4(),
             width: photo.width,
@@ -67,7 +79,12 @@ pub async fn upload(
             params![image.id.to_string(), game.owner.to_string(), photo.jpeg],
         )
         .map_err(ApiError::internal)?;
-        let messages = finish_chat(&tx, &game, role, &input.channel, chat)?;
+        tx.execute(
+            "INSERT INTO chat_uploads(id,email,bytes) VALUES (?1,?2,?3)",
+            params![image.id.to_string(), email, photo.jpeg.len() as i64],
+        )
+        .map_err(ApiError::internal)?;
+        let messages = finish_chat(&tx, &game, chat)?;
         tx.commit().map_err(ApiError::internal)?;
         Ok(messages)
     })

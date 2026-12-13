@@ -252,9 +252,15 @@ async function navigate(initial = false) {
         name = route.name = resolved.role;
         token = route.token = resolved.token;
       }
-      const loaded = name === 'play'
-        ? await request('action', { op: 'visit' }, token) : await request('game', null, token);
+      const loaded = await request('game', null, token);
       if (generation !== current) return;
+      if (loaded.invitation) {
+        app.inert = false;
+        route.name = 'invitation';
+        setScreen({ name: 'invitation', data: loaded, account });
+        document.title = 'Приглашение · Тайный Санта';
+        return;
+      }
       const expected = { manage: 'owner', join: 'count', play: 'card', results: 'title' }[name];
       if (!(expected in loaded)) throw new Error('Проверьте ссылку или попросите новую у организатора.');
       const slug = validGameSlug(loaded.slug) ? loaded.slug : route.slug;
@@ -423,8 +429,7 @@ function chatContacts(role = route.name) {
   });
   if (data.drawn) contacts.push({ key: 'santa', name: 'Мой Тайный Санта' });
   if (data.host_chat) contacts.push({
-    key: 'host', name: data.organizer?.name || 'Организатор', avatar: data.organizer?.avatar,
-    detail: data.organizer?.name ? 'Организатор' : '', readOnly: true,
+    key: 'host', name: 'Организаторы игры', readOnly: true,
   });
   return contacts;
 }
@@ -562,6 +567,14 @@ async function handleSubmit(form, fields) {
   const type = form.dataset.submit;
   const settings = data?.settings;
   switch (type) {
+    case 'unlock-moderation':
+      await accountRequest('/moderation', { code: fields.get('code').trim() });
+      location.assign('/trees/moderation');
+      break;
+    case 'add-host':
+      fresh(await action('add_co_host', { email: fields.get('email') }), 'Ссылка соорганизатора создана');
+      form.reset();
+      break;
     case 'request-code':
       await sendLoginCode(fields.get('email').trim());
       break;
@@ -580,7 +593,7 @@ async function handleSubmit(form, fields) {
     case 'notification-settings': {
       const { enabled, messages, draws, tree_reviews: treeReviews } = form.elements;
       account.notificationPreferences = await accountRequest('/notifications/settings', {
-        enabled: enabled.checked, messages: messages.checked, draws: draws.checked, tree_reviews: treeReviews.checked,
+        enabled: enabled.checked, messages: messages.checked, previews: form.elements.previews.checked, draws: draws.checked, tree_reviews: treeReviews.checked,
       });
       notify('Настройки уведомлений сохранены');
       break;
@@ -680,6 +693,24 @@ async function handleClick(type, value) {
       render();
       app.querySelector('input[name="email"]')?.select();
       break;
+    case 'accept-invitation': {
+      const accepted = await action('accept_invitation');
+      location.replace(gamePath(accepted.slug, accepted.role));
+      break;
+    }
+    case 'renew-invitation':
+    case 'revoke-invitation': {
+      const revoke = type === 'revoke-invitation';
+      if (!await confirmAction(revoke ? 'Отозвать приглашение?' : 'Создать новое приглашение?',
+        'Старая ссылка перестанет действовать.', revoke ? 'Отозвать' : 'Создать')) return;
+      fresh(await action('refresh_invitation', { id: Number(value), revoke }), revoke ? 'Приглашение отозвано' : 'Ссылка обновлена');
+      break;
+    }
+    case 'logout-all':
+      if (!await confirmAction('Выйти на всех устройствах?', 'Для входа потребуется новый код из письма.', 'Выйти')) return;
+      await accountRequest('/logout-all', {});
+      location.replace('/');
+      break;
     case 'account-logout':
       await accountRequest('/logout', {});
       location.assign('/');
@@ -762,7 +793,6 @@ async function handleClick(type, value) {
       }
       break;
     }
-    case 'cohost': fresh(await action('add_co_host'), 'Ссылка соорганизатора добавлена'); break;
     case 'remove-cohost': fresh(await action('remove_co_host', { token: value }), 'Доступ отозван'); break;
     case 'mail': await action('mail', { id: Number(value) }); notify('Письмо отправлено'); break;
   }

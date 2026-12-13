@@ -12,7 +12,26 @@ pub struct Photo {
     pub height: u32,
 }
 
-pub fn prepare_photo(encoded: &str) -> ApiResult<Photo> {
+pub async fn prepare_photo(encoded: String) -> ApiResult<Photo> {
+    static WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let permit = WORKERS.try_acquire().map_err(|_| ApiError::limited(3))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        decode(&encoded)
+    })
+    .await
+    .map_err(ApiError::internal)?
+}
+
+pub fn quota(used: (i64, i64), size: usize, count: i64, mib: i64) -> ApiResult<()> {
+    if used.0 >= count || used.1 + size as i64 > mib * 1024 * 1024 {
+        Err(ApiError::bad("Достигнут лимит хранения фотографий."))
+    } else {
+        Ok(())
+    }
+}
+
+fn decode(encoded: &str) -> ApiResult<Photo> {
     let invalid = || ApiError::bad("Не удалось прочитать фотографию. Выберите другое изображение.");
     let encoded = encoded
         .strip_prefix("data:image/jpeg;base64,")
@@ -34,4 +53,15 @@ pub fn prepare_photo(encoded: &str) -> ApiResult<Photo> {
         width: pixels.width(),
         height: pixels.height(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quota_counts_both_bytes_and_files() {
+        assert!(quota((0, 0), 1024 * 1024, 1, 1).is_ok());
+        assert!(quota((1, 1), 1, 1, 1).is_err());
+        assert!(quota((1, 1024 * 1024), 1, 2, 1).is_err());
+    }
 }

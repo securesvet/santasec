@@ -304,12 +304,18 @@ impl Mail {
         email: &str,
         title: &str,
         slug: &str,
-        player: Uuid,
+        invitation: Option<Uuid>,
         drawn: bool,
     ) -> ApiResult<()> {
         let mut link = self.base.clone();
         link.set_path(&format!("/game/{slug}"));
-        link.set_fragment(Some(&format!("/play/{player}")));
+        let hint = if let Some(player) = invitation {
+            link.set_fragment(Some(&format!("/play/{player}")));
+            "Примите приглашение с тем же email. Ссылка действует семь дней с момента создания."
+        } else {
+            link.set_path(&format!("/game/{slug}/play"));
+            "Войдите с email участника, чтобы открыть игру."
+        };
         let action = if drawn {
             "Результат жеребьёвки"
         } else {
@@ -317,9 +323,8 @@ impl Mail {
         };
         let subject = format!("{action} — {}", title.replace(['\n', '\r'], " "));
         let settings = self.settings_url();
-        let text = format!(
-            "{action} «{title}».\n\n{link}\n\nСохраните эту личную ссылку для доступа к игре.\n\n{SETTINGS_PROMPT} {settings}"
-        );
+        let text =
+            format!("{action} «{title}».\n\n{link}\n\n{hint}\n\n{SETTINGS_PROMPT} {settings}");
         self.send(email, &subject, text, None).await
     }
 
@@ -491,6 +496,53 @@ impl Mail {
     }
 }
 
+// Only a directly connected, explicitly trusted proxy may supply a client IP.
+pub async fn login_limit(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> ApiResult<axum::response::Response> {
+    use std::{
+        collections::HashMap,
+        net::IpAddr,
+        sync::{LazyLock, Mutex},
+    };
+    static LIMITS: LazyLock<Mutex<HashMap<IpAddr, (u64, u32)>>> = LazyLock::new(Default::default);
+    let proxy = env::var("TRUSTED_PROXY_IP")
+        .ok()
+        .and_then(|v| v.parse::<IpAddr>().ok());
+    let client = if proxy == Some(peer.ip()) {
+        request
+            .headers()
+            .get("x-real-ip")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(peer.ip())
+    } else {
+        peer.ip()
+    };
+    {
+        let now = crate::model::now();
+        let mut limits = LIMITS.lock().map_err(ApiError::internal)?;
+        if limits.len() >= 4096 {
+            limits.retain(|_, v| v.0 > now);
+            if limits.len() >= 4096 && !limits.contains_key(&client) {
+                return Err(ApiError::limited(60));
+            }
+        }
+        let entry = limits.entry(client).or_default();
+        if entry.0 <= now {
+            *entry = (now + 60, 0);
+        }
+        if entry.1 >= 15 {
+            eprintln!("login limit: source");
+            return Err(ApiError::limited(entry.0 - now));
+        }
+        entry.1 += 1;
+    }
+    Ok(next.run(request).await)
+}
+
 pub fn reserve_send(
     tx: &Transaction<'_>,
     email: &str,
@@ -509,8 +561,8 @@ pub fn reserve_send(
     let global: Option<i64> = tx
         .query_row(
             "SELECT CASE WHEN COUNT(*) >= 30 THEN MIN(at) + 60 END
-         FROM mail_delivery_attempts WHERE at > ?1",
-            [now - 60],
+         FROM mail_delivery_attempts WHERE at > ?1 AND purpose = ?2",
+            params![now - 60, purpose],
             |r| r.get(0),
         )
         .map_err(ApiError::internal)?;
@@ -527,6 +579,12 @@ pub fn reserve_send(
     if let Some(deadline) = global.into_iter().chain(quota).chain(next).max()
         && deadline > now
     {
+        let reason = if global == Some(deadline) {
+            "global"
+        } else {
+            "recipient"
+        };
+        eprintln!("mail limit: {purpose} {reason}");
         return Err(ApiError::limited((deadline - now) as u64));
     }
     tx.query_row(
@@ -649,6 +707,7 @@ mod tests {
             .unwrap();
             record_failure(&tx, id).unwrap();
         }
+        reserve_send(&tx, "katya@example.test", start + 20, Purpose::Invitation).unwrap();
         let throttled = reserve_send(&tx, "katya@example.test", start + 20, Purpose::Login)
             .unwrap_err()
             .into_response();

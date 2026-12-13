@@ -84,6 +84,12 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
         .then(|| token.to_owned())
 }
 
+pub fn session_digest(headers: &HeaderMap) -> ApiResult<digest::Digest> {
+    cookie_token(headers)
+        .map(|raw| session_key(&raw))
+        .ok_or_else(ApiError::missing)
+}
+
 fn session_cookie(raw: &str, max_age: i64, secure: bool) -> ApiResult<HeaderMap> {
     let secure = if secure { "; Secure" } else { "" };
     let value =
@@ -140,9 +146,10 @@ pub async fn status(State(app): State<App>, headers: HeaderMap) -> ApiResult<Jso
             Some(email) => profile(db, email)?,
             None => Default::default(),
         };
-        let tree_moderator = email.as_deref().is_some_and(crate::trees::is_moderator);
+        let can_moderate = email.as_deref().is_some_and(crate::moderation::configured);
+        let tree_moderator = crate::moderation::unlocked(db,&headers,email.as_deref().unwrap_or(""))?;
         Ok(Json(json!({
-            "email": email, "mail": mail, "name": name, "avatar": avatar, "tree_moderator": tree_moderator,
+            "email": email, "mail": mail, "name": name, "avatar": avatar, "tree_moderator": tree_moderator, "can_moderate":can_moderate,
         })))
     })
     .await
@@ -181,7 +188,7 @@ pub async fn update_profile(
         let tx = db.transaction().map_err(ApiError::internal)?;
         let email = signed_in(&tx, &headers)?;
         let name = model::clean(&input.name, 70);
-        crate::avatar::save(&tx, &mut input.avatar)?;
+        crate::avatar::save(&tx, &mut input.avatar, &email, "")?;
         tx.execute(
             "INSERT INTO account_profiles (email, name, avatar) VALUES (?1, ?2, ?3)
              ON CONFLICT(email) DO UPDATE SET name = excluded.name, avatar = excluded.avatar",
@@ -359,6 +366,25 @@ pub async fn verify(
     ))
 }
 
+pub async fn logout_all(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(_): Json<Value>,
+) -> ApiResult<(HeaderMap, Json<Value>)> {
+    let secure = app.mail.as_deref().is_some_and(mail::Mail::secure_cookie);
+    app.database(move |db| {
+        let tx = db.transaction().map_err(ApiError::internal)?;
+        let email = signed_in(&tx, &headers)?;
+        tx.execute("DELETE FROM account_sessions WHERE email=?1", [&email])
+            .map_err(ApiError::internal)?;
+        tx.execute("DELETE FROM login_codes WHERE email=?1", [&email])
+            .map_err(ApiError::internal)?;
+        tx.commit().map_err(ApiError::internal)
+    })
+    .await?;
+    Ok((session_cookie("", 0, secure)?, Json(json!({}))))
+}
+
 pub async fn logout(
     State(app): State<App>,
     headers: HeaderMap,
@@ -387,36 +413,85 @@ fn role_name(role: Role) -> Option<&'static str> {
     }
 }
 
-fn invitation_matches(game: &Game, role: Role, email: &str) -> bool {
-    if let Role::Player(id) = role {
-        return game
-            .players
-            .get(&id)
-            .and_then(|p| mail::address(&p.card.email))
-            .as_deref()
-            == Some(email);
-    }
-    false
+const INVITATION_TTL: i64 = 7 * 86400;
+
+pub fn invited(db: &Connection, key: Uuid, email: &str) -> ApiResult<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM account_links WHERE link=?1 AND email=?2
+        AND invitation=1 AND added>?3) AND NOT EXISTS(SELECT 1 FROM account_links WHERE link=?1 AND invitation=0)",
+        params![key.to_string(), email, model::now() as i64 - INVITATION_TTL], |row| row.get(0))
+        .map_err(ApiError::internal)
 }
 
-pub fn claim(db: &Connection, game: &Game, role: Role, key: Uuid, email: &str) -> ApiResult<()> {
-    if role_name(role).is_none() {
-        return Ok(());
+pub fn pending_for(
+    db: &Connection,
+    game: &Game,
+    role: Role,
+    key: Uuid,
+    email: &str,
+) -> ApiResult<bool> {
+    let matches = match role {
+        Role::Player(id) => {
+            game.players
+                .get(&id)
+                .and_then(|p| mail::address(&p.card.email))
+                .as_deref()
+                == Some(email)
+        }
+        Role::CoHost => true,
+        _ => false,
+    };
+    Ok(matches && invited(db, key, email)?)
+}
+
+pub fn authorize(db: &Connection, role: Role, key: Uuid, email: &str) -> ApiResult<()> {
+    if role_name(role).is_none() || linked_email(db, key)?.as_deref() == Some(email) {
+        Ok(())
+    } else {
+        Err(ApiError::missing())
     }
-    let (own, locked, invited): (bool, bool, bool) = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM account_links WHERE link = ?1 AND email = ?2 AND invitation = 0),
-                EXISTS(SELECT 1 FROM account_links WHERE link = ?1 AND invitation = 0),
-                EXISTS(SELECT 1 FROM account_links WHERE link = ?1 AND invitation = 1)",
-        params![key.to_string(), email],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).map_err(ApiError::internal)?;
-    if own {
-        return Ok(());
+}
+
+pub fn issue(db: &Connection, player: &model::Player) -> ApiResult<()> {
+    if !player.card.email.is_empty() && linked_email(db, player.key)?.is_none() {
+        let address = mail::address(&player.card.email)
+            .ok_or_else(|| ApiError::bad("Проверьте email участника."))?;
+        save_link(db, &address, player.key, true)?;
     }
-    if locked || (invited && !invitation_matches(game, role, email)) {
+    Ok(())
+}
+
+pub fn accept(
+    tx: &Transaction<'_>,
+    game: &mut Game,
+    role: Role,
+    key: Uuid,
+    email: &str,
+) -> ApiResult<Json<Value>> {
+    if !pending_for(tx, game, role, key, email)? {
         return Err(ApiError::missing());
     }
-    save_link(db, email, key, false)
+    let member = model::token();
+    match role {
+        Role::Player(id) => {
+            let player = game.players.get_mut(&id).ok_or_else(ApiError::missing)?;
+            player.joined = true;
+            player.key = member;
+        }
+        Role::CoHost => {
+            let slot = game
+                .cohosts
+                .iter_mut()
+                .find(|k| **k == key)
+                .ok_or_else(ApiError::missing)?;
+            *slot = member;
+        }
+        _ => return Err(ApiError::missing()),
+    }
+    game.event("Приглашение принято");
+    crate::save(tx, game)?;
+    save_link(tx, email, member, false)?;
+    let slug = crate::game_links::slug_for(tx, game.owner)?;
+    Ok(Json(json!({"slug":slug, "role":role_name(role)})))
 }
 
 pub fn membership(
@@ -448,7 +523,7 @@ pub fn membership(
             continue;
         };
         if mode.is_some_and(|mode| mode != view)
-            || invitation && !invitation_matches(game, role, email)
+            || invitation && !pending_for(db, game, role, key, email)?
         {
             continue;
         }
@@ -520,10 +595,11 @@ pub async fn games(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json
             let Some((token, role)) = membership(db, &game, &email, None)? else { continue; };
             let Some(mode) = role_name(role) else { continue; };
             let player = match role { Role::Player(id) => game.players.get(&id), _ => None };
+            let pending = invited(db,token,&email)?;
             games.push(json!({
-                "title": game.settings.title, "avatar": game.settings.avatar, "role": mode,
+                "title": game.settings.title, "avatar": (!pending).then_some(&game.settings.avatar), "role": mode,
                 "href": format!("/game/{slug}"),
-                "invitation": player.is_some_and(|p| !p.joined) && linked_email(db, token)?.is_none(),
+                "invitation": pending,
                 "participant": player.map(|p| &p.card.name),
             }));
         }
@@ -881,5 +957,240 @@ mod tests {
                 .is_none()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use crate::{
+        GAME_SCHEMA, action, game_links,
+        model::{Card, Settings},
+    };
+    use std::sync::{Arc, Mutex};
+
+    fn setup() -> (App, HeaderMap, HeaderMap, Uuid) {
+        let mut db = Connection::open_in_memory().unwrap();
+        for schema in [
+            GAME_SCHEMA,
+            SCHEMA,
+            game_links::SCHEMA,
+            crate::avatar::SCHEMA,
+            crate::moderation::SCHEMA,
+        ] {
+            db.execute_batch(schema).unwrap();
+        }
+        let mut game = Game::new(
+            Settings {
+                title: "Друзья".into(),
+                ..Default::default()
+            },
+            false,
+        );
+        game.owner_participant_initialized = true;
+        let tx = db.transaction().unwrap();
+        crate::save(&tx, &game).unwrap();
+        save_link(&tx, "host@example.test", game.owner, false).unwrap();
+        tx.commit().unwrap();
+        let owner = test_session(&db, "host@example.test");
+        let guest = test_session(&db, "guest@example.test");
+        let app = App {
+            db: Arc::new(Mutex::new(db)),
+            code_key: code_key(),
+            mail: None,
+            public: Default::default(),
+        };
+        (app, owner, guest, game.owner)
+    }
+    fn with_key(headers: &HeaderMap, key: Uuid) -> HeaderMap {
+        let mut result = headers.clone();
+        result.insert(
+            header::AUTHORIZATION,
+            format!("Bearer {key}").parse().unwrap(),
+        );
+        result
+    }
+    async fn call(app: &App, h: &HeaderMap, key: Uuid, input: Value) -> ApiResult<Value> {
+        Ok(action(
+            State(app.clone()),
+            with_key(h, key),
+            Json(serde_json::from_value(input).unwrap()),
+        )
+        .await?
+        .0)
+    }
+    fn uuid(value: &Value) -> Uuid {
+        serde_json::from_value(value.clone()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn copied_invitations_require_consent_and_rotate_on_acceptance() {
+        let (app, owner, guest, key) = setup();
+        let card = Card {
+            name: "Друг".into(),
+            email: "guest@example.test".into(),
+            ..Default::default()
+        };
+        let result = call(&app, &owner, key, json!({"op":"add","card":card}))
+            .await
+            .unwrap();
+        let invite = uuid(&result["players"][0]["token"]);
+        assert!(
+            crate::view(State(app.clone()), with_key(&owner, invite))
+                .await
+                .is_err()
+        );
+        let info = crate::view(State(app.clone()), with_key(&guest, invite))
+            .await
+            .unwrap()
+            .0;
+        assert_eq!(info["invitation"], true);
+        assert!(info.get("players").is_none());
+        assert!(
+            call(&app, &guest, invite, json!({"op":"visit"}))
+                .await
+                .is_err()
+        );
+        let accept = json!({"op":"accept_invitation"});
+        assert!(call(&app, &owner, invite, accept.clone()).await.is_err());
+        assert_eq!(
+            call(&app, &guest, invite, accept.clone()).await.unwrap()["role"],
+            "play"
+        );
+        assert!(call(&app, &guest, invite, accept).await.is_err());
+        let resolved = resolve(
+            State(app.clone()),
+            guest.clone(),
+            axum::extract::Path((result["slug"].as_str().unwrap().into(), "play".into())),
+        )
+        .await
+        .unwrap()
+        .0;
+        let permanent = uuid(&resolved["token"]);
+        assert_ne!(permanent, invite);
+        assert!(
+            crate::view(State(app.clone()), with_key(&guest, permanent))
+                .await
+                .is_ok()
+        );
+        let changed = Card {
+            email: "other@example.test".into(),
+            ..card
+        };
+        assert!(
+            call(
+                &app,
+                &owner,
+                key,
+                json!({"op":"edit_card","card":changed,"id":1})
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn revoked_expired_and_readdressed_links_stay_invalid() {
+        let (app, owner, guest, key) = setup();
+        let result = call(
+            &app,
+            &owner,
+            key,
+            json!({"op":"add","card":{"name":"Друг","email":"guest@example.test"}}),
+        )
+        .await
+        .unwrap();
+        let first = uuid(&result["players"][0]["token"]);
+        let accept = json!({"op":"accept_invitation"});
+        let renew = json!({"op":"refresh_invitation","id":1,"revoke":false});
+        let revoke = json!({"op":"refresh_invitation","id":1,"revoke":true});
+        let revoked = call(&app, &owner, key, revoke).await.unwrap();
+        assert!(revoked["players"][0].get("token").is_none());
+        assert!(call(&app, &guest, first, accept.clone()).await.is_err());
+        let second =
+            uuid(&call(&app, &owner, key, renew.clone()).await.unwrap()["players"][0]["token"]);
+        app.database(|db| {
+            db.execute("UPDATE account_links SET added=0 WHERE invitation=1", [])
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(call(&app, &guest, second, accept.clone()).await.is_err());
+        let third = uuid(&call(&app, &owner, key, renew).await.unwrap()["players"][0]["token"]);
+        let updated = call(
+            &app,
+            &owner,
+            key,
+            json!({"op":"edit_card","id":1,"card":{"name":"Друг","email":"new@example.test"}}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(third, uuid(&updated["players"][0]["token"]));
+        assert!(call(&app, &guest, third, accept).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cohost_needs_named_account_and_can_be_revoked() {
+        let (app, owner, guest, key) = setup();
+        let result = call(
+            &app,
+            &owner,
+            key,
+            json!({"op":"add_co_host","email":"guest@example.test"}),
+        )
+        .await
+        .unwrap();
+        let invite = uuid(&result["cohosts"][0]["key"]);
+        let accept = json!({"op":"accept_invitation"});
+        assert!(call(&app, &owner, invite, accept.clone()).await.is_err());
+        assert_eq!(
+            call(&app, &guest, invite, accept).await.unwrap()["role"],
+            "manage"
+        );
+        let state = crate::view(State(app.clone()), with_key(&owner, key))
+            .await
+            .unwrap()
+            .0;
+        let member = uuid(&state["cohosts"][0]["key"]);
+        assert_ne!(member, invite);
+        assert!(
+            crate::view(State(app.clone()), with_key(&guest, member))
+                .await
+                .is_ok()
+        );
+        call(
+            &app,
+            &owner,
+            key,
+            json!({"op":"remove_co_host","token":member}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            crate::view(State(app.clone()), with_key(&guest, member))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_everywhere_only_revokes_own_sessions() {
+        let (app, owner, guest, _) = setup();
+        let second = app
+            .database(|db| Ok(test_session(db, "host@example.test")))
+            .await
+            .unwrap();
+        let _ = logout_all(State(app.clone()), owner.clone(), Json(json!({})))
+            .await
+            .unwrap();
+        app.database(move |db| {
+            assert!(current(db, &owner)?.is_none());
+            assert!(current(db, &second)?.is_none());
+            assert!(current(db, &guest)?.is_some());
+            Ok(())
+        })
+        .await
+        .unwrap();
     }
 }

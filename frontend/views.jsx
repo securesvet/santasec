@@ -73,7 +73,7 @@ const Garland = () => <span class="button-garland" aria-hidden="true">
 function Input(props) {
   return <label class="field">{props.label}
     <input name={props.name} value={props.value ?? ''} type={props.type || 'text'} required={props.required}
-      maxLength={props.maxLength} autocomplete={props.autocomplete} placeholder={props.placeholder} inputmode={props.inputmode} />
+      readOnly={props.readOnly} maxLength={props.maxLength} autocomplete={props.autocomplete} placeholder={props.placeholder} inputmode={props.inputmode} />
   </label>;
 }
 
@@ -146,7 +146,7 @@ function CardFields(props) {
         <Area label={question()} name={'q' + i} value={card().answers?.[i]} maxLength={500} />
       }</Index>
     </Show>
-    <Show when={props.email !== null}><Input label="Email участника" name="email" type="email" value={props.email} maxLength={254} /></Show>
+    <Show when={props.email !== null}><Input label="Email участника" name="email" type="email" value={props.email} maxLength={254} readOnly={props.member} required={props.small} /></Show>
   </>;
 }
 
@@ -234,10 +234,16 @@ function Profile(props) {
   return <><PageHeading title="Мой профиль" label="Мои игры" back="/games" />
     <section class="panel single stack">
       <p class="account-email">{account().email}</p>
+      <Show when={account().can_moderate}>
+        <Form action="unlock-moderation">
+          <Input name="code" label="Код из приложения для модерации" inputmode="numeric" maxLength={6} autocomplete="one-time-code" required />
+          <div><Submit>Открыть модерацию на 30 минут</Submit></div>
+        </Form>
+      </Show>
       <Form action="profile">
         <Input label="Имя" name="name" value={account().name} maxLength={70} autocomplete="nickname" />
         <PortraitPicker avatar={account().avatar} name={fullName(account())} />
-        <div class="actions"><Submit>Сохранить профиль</Submit><Button action="account-logout" kind="quiet">Выйти</Button></div>
+        <div class="actions"><Submit>Сохранить профиль</Submit><Button action="account-logout" kind="quiet">Выйти</Button><Button action="logout-all" kind="danger">Выйти на всех устройствах</Button></div>
       </Form>
     </section>
   </>;
@@ -253,6 +259,7 @@ function NotificationSettings(props) {
         <fieldset class="notification-types" disabled={!prefs().enabled}>
           <legend class="visually-hidden">Виды уведомлений</legend>
           <Check name="messages" checked={prefs().messages}>Новые сообщения</Check>
+          <Check name="previews" checked={prefs().previews}>Показывать автора и текст сообщения в письмах</Check>
           <Check name="draws" checked={prefs().draws}>Проведение жеребьёвки</Check>
           <Check name="tree_reviews" checked={prefs().tree_reviews}>Результаты модерации ёлок</Check>
         </fieldset>
@@ -440,9 +447,15 @@ function ManagerRoster(props) {
           </div>
           <div class="actions">
             <Show when={mine()} fallback={<>
-              <Show when={d().owner}><Copy href={invitePath(s().route.slug, 'play', player.token)}>Копировать личное приглашение</Copy></Show>
+              <Show when={d().owner && !player.member && player.email}>
+                <Show when={player.token}>
+                  <Copy href={invitePath(s().route.slug, 'play', player.token)}>Копировать личное приглашение</Copy>
+                  <Button action="revoke-invitation" kind="danger" value={player.id}>Отозвать приглашение</Button>
+                </Show>
+                <Button action="renew-invitation" kind="quiet" value={player.id}>Новая ссылка</Button>
+              </Show>
               <Show when={!d().quick && d().drawn}><Link href={managePath(s(), 'chat/' + player.id)} kind="quiet">Чат</Link></Show>
-              <Show when={d().mail && player.email && (!d().drawn || player.assigned)}>
+              <Show when={d().mail && player.email && (player.token || player.member && player.assigned) && (!d().drawn || player.assigned)}>
                 <Button action="mail" kind="quiet" value={player.id}>{player.assigned ? 'Отправить результат' : 'Отправить приглашение'}</Button>
               </Show>
               <Show when={d().mail && d().quick}><Button action="edit-player" kind="quiet" value={player.id}>{player.email ? 'Изменить email' : 'Указать email'}</Button></Show>
@@ -560,11 +573,17 @@ function GameAccess(props) {
       <div class="actions"><Copy href={managePath(s())}>Скопировать ссылку игры</Copy></div>
       <Show when={access().owner}>
         <h3>Соорганизаторы</h3>
-        <For each={access().cohosts}>{(key, index) => <div class="actions">
-          <Copy href={invitePath(s().route.slug, 'manage', key)}>Ссылка соорганизатора {index() + 1}</Copy>
-          <Button action="remove-cohost" kind="danger" value={key}>Отозвать</Button>
+        <For each={access().cohosts}>{host => <div class="actions">
+          <span>{host.email || 'Старое приглашение'}</span>
+          <Show when={host.pending}><Copy href={invitePath(s().route.slug, 'manage', host.key)}>Копировать приглашение</Copy></Show>
+          <Button action="remove-cohost" kind="danger" value={host.key}>Отозвать</Button>
         </div>}</For>
-        <div><Button action="cohost">Добавить соорганизатора</Button></div>
+        <Show when={access().cohosts.length < 2}>
+          <Form action="add-host">
+            <Input type="email" name="email" label="Email соорганизатора" required maxLength={254} />
+            <div><Submit>Создать ссылку соорганизатора</Submit></div>
+          </Form>
+        </Show>
       </Show>
     </Panel>
   </>;
@@ -581,7 +600,7 @@ function ManagePlayers(props) {
     <Show when={editor()} keyed>{player =>
       <Panel title={'Анкета · ' + player.card.name} class="edit-panel">
         <Form action="edit-player">
-          <CardFields settings={d().settings} card={player.card} email={player.email} pickAvatar />
+          <CardFields settings={d().settings} card={player.card} email={player.email} member={player.member} pickAvatar />
           <div class="actions"><Submit>Сохранить анкету</Submit><Button action="edit-player" kind="quiet">Закрыть анкету</Button>
             <Button action="remove-player" kind="danger" value={player.id}>Удалить участника</Button>
           </div>
@@ -827,13 +846,21 @@ const pages = {
   status: props => <><PageHeading {...props.state.status}/>
     <Show when={props.state.status.href}><div class="single"><Link href={props.state.status.href}>{props.state.status.action}</Link></div></Show>
   </>,
+  invitation: props => <><PageHeading title={props.state.data.title} />
+    <section class="panel single stack">
+      <h2>{props.state.data.cohost ? 'Вас пригласили стать соорганизатором' : 'Вас пригласили в игру'}</h2>
+      <p>Приглашение для {props.state.account.email}</p>
+      <div class="actions"><Button action="accept-invitation">Принять приглашение</Button><Link href="/games">Позже</Link></div>
+    </section>
+  </>,
   login: Login, profile: Profile, settings: NotificationSettings, create: Create, games: Games, join: Join, play: Play, manage: Manage,
   trees: TreeGallery, 'trees/upload': TreeUpload, 'trees/mine': MyTrees, 'trees/moderation': ModerateTrees,
   'trees/home': TreeHomeEditor,
   results: props => <PageHeading title={props.state.data.title} lead="Попросите организатора прислать вашу личную ссылку, чтобы открыть письмо." />,
   privacy: () => <><PageHeading title="Приватность" /><div class="panel single stack">
     <p>Для участия нужен вход по email. Созданные игры и игры, в которых вы участвуете, появляются в разделе «Мои игры».</p>
-    <p>Отправляйте личное приглашение только адресату, которому оно предназначено. Адрес доставки видят ваш Тайный Санта и организатор, если в игре включена эта опция.</p>
+    <p>Аватарку из игры видят её участники и организаторы. В настройках можно скрыть текст сообщений в письмах.</p>
+    <p>Личное приглашение действует семь дней и привязано к email. Отправляйте личное приглашение только адресату, которому оно предназначено. Адрес доставки видят ваш Тайный Санта и организатор, если в игре включена эта опция.</p>
     <p>Одобренные фотографии ёлок, указанные город и страна видны всем. GPS считывается в браузере для подсказки города. Перед сохранением фото метаданные удаляются.</p>
     <p>На главной и в витрине ёлок Яндекс Метрика собирает статистику посещений и кликов. Вебвизор записывает взаимодействие с публичным содержимым этих страниц.</p>
   </div></>,

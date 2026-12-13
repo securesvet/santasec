@@ -13,7 +13,7 @@ pub const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS notifications_email ON notifications(email, seen, id);
     CREATE TABLE IF NOT EXISTS notification_preferences (
         email TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
-        messages INTEGER NOT NULL, draws INTEGER NOT NULL, tree_reviews INTEGER NOT NULL DEFAULT 1
+        messages INTEGER NOT NULL, draws INTEGER NOT NULL, tree_reviews INTEGER NOT NULL DEFAULT 1, previews INTEGER NOT NULL DEFAULT 1
     );
 ";
 
@@ -27,6 +27,16 @@ pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
     )?;
     if !has_tree_reviews {
         tx.execute("ALTER TABLE notification_preferences ADD COLUMN tree_reviews INTEGER NOT NULL DEFAULT 1", [])?;
+    }
+    let previews: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('notification_preferences') WHERE name='previews')",
+        [], |r| r.get(0),
+    )?;
+    if !previews {
+        tx.execute(
+            "ALTER TABLE notification_preferences ADD COLUMN previews INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
     }
     tx.commit()
 }
@@ -44,6 +54,7 @@ pub struct Preferences {
     messages: bool,
     draws: bool,
     tree_reviews: bool,
+    pub previews: bool,
 }
 
 impl Default for Preferences {
@@ -53,6 +64,7 @@ impl Default for Preferences {
             messages: true,
             draws: true,
             tree_reviews: true,
+            previews: true,
         }
     }
 }
@@ -68,9 +80,9 @@ pub fn allowed(db: &Connection, email: &str, kind: Kind) -> ApiResult<bool> {
         })
 }
 
-fn preferences(db: &Connection, email: &str) -> ApiResult<Preferences> {
+pub fn preferences(db: &Connection, email: &str) -> ApiResult<Preferences> {
     db.query_row(
-        "SELECT enabled, messages, draws, tree_reviews FROM notification_preferences WHERE email = ?1",
+        "SELECT enabled, messages, draws, tree_reviews, previews FROM notification_preferences WHERE email = ?1",
         [email],
         |r| {
             Ok(Preferences {
@@ -78,6 +90,7 @@ fn preferences(db: &Connection, email: &str) -> ApiResult<Preferences> {
                 messages: r.get(1)?,
                 draws: r.get(2)?,
                 tree_reviews: r.get(3)?,
+                previews: r.get(4)?,
             })
         },
     )
@@ -100,6 +113,7 @@ pub struct PreferenceUpdate {
     messages: bool,
     draws: bool,
     tree_reviews: Option<bool>,
+    previews: Option<bool>,
 }
 
 pub async fn update_settings(
@@ -110,11 +124,11 @@ pub async fn update_settings(
     app.database(move |db| {
         let email = account::signed_in(db, &headers)?;
         db.execute(
-            "INSERT INTO notification_preferences (email, enabled, messages, draws, tree_reviews)
-             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 1))
+            "INSERT INTO notification_preferences (email, enabled, messages, draws, tree_reviews, previews)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 1), COALESCE(?6, 1))
              ON CONFLICT(email) DO UPDATE SET enabled = excluded.enabled, messages = excluded.messages,
-                draws = excluded.draws, tree_reviews = COALESCE(?5, tree_reviews)",
-            params![email, input.enabled, input.messages, input.draws, input.tree_reviews],
+                draws = excluded.draws, tree_reviews = COALESCE(?5, tree_reviews), previews=COALESCE(?6,previews)",
+            params![email, input.enabled, input.messages, input.draws, input.tree_reviews, input.previews],
         ).map_err(ApiError::internal)?;
         preferences(db, &email).map(Json)
     }).await
@@ -125,6 +139,12 @@ pub fn push(db: &Connection, email: &str, title: &str, detail: &str, href: &str)
         "INSERT INTO notifications (email, title, detail, href, created) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![email, title, detail, href, now() as i64],
     ).map_err(ApiError::internal)?;
+    db.execute(
+        "DELETE FROM notifications WHERE email=?1 AND id <=
+         (SELECT id FROM notifications WHERE email=?1 ORDER BY id DESC LIMIT 1 OFFSET 500)",
+        [email],
+    )
+    .map_err(ApiError::internal)?;
     Ok(())
 }
 

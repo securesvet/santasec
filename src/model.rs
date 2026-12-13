@@ -235,6 +235,8 @@ struct Event {
 
 #[derive(Deserialize, Serialize)]
 struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<Uuid>,
     channel: String,
     author: String,
     label: String,
@@ -270,7 +272,7 @@ pub struct ChatInput<'a> {
 
 pub struct ChatNotification {
     pub recipient: Id,
-    pub text: String,
+    pub message: Uuid,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -575,7 +577,12 @@ impl Game {
                 let id = target
                     .filter(|id| self.players.contains_key(id))
                     .ok_or_else(ApiError::missing)?;
-                (format!("host:{id}"), "host".into(), "Организатор", Some(id))
+                (
+                    format!("host:{id}"),
+                    "host".into(),
+                    "Организаторы игры",
+                    Some(id),
+                )
             }
             _ => return Err(ApiError::missing()),
         };
@@ -593,15 +600,13 @@ impl Game {
             if self.messages.len() >= 3000 {
                 discarded_image = self.messages.remove(0).image.map(|image| image.id);
             }
+            let id = token();
             notification = destination.map(|recipient| ChatNotification {
                 recipient,
-                text: match (image, text.is_empty()) {
-                    (Some(_), true) => "Фотография".into(),
-                    (Some(_), false) => format!("Фотография\n{text}"),
-                    (None, _) => text.clone(),
-                },
+                message: id,
             });
             self.messages.push(Message {
+                id: Some(id),
                 channel: channel.clone(),
                 author: author.clone(),
                 label: label.into(),
@@ -629,6 +634,49 @@ impl Game {
             changed,
             discarded_image,
         })
+    }
+
+    pub fn message_preview(
+        &self,
+        id: Uuid,
+        recipient: Id,
+    ) -> Option<(&'static str, crate::mail::ChatPreview)> {
+        if self.pairs.is_empty() {
+            return None;
+        }
+        let m = self.messages.iter().find(|m| m.id == Some(id))?;
+        let (kind, raw) = m.channel.split_once(':')?;
+        let source = raw.parse::<Id>().ok()?;
+        let (dialog, sender, avatar) = match kind {
+            "host" if source == recipient && m.author == "host" => {
+                ("host", "Организаторы игры".to_owned(), String::new())
+            }
+            "pair" if self.pairs.get(&source) == Some(&recipient) && m.author == raw => {
+                ("santa", "Тайный Санта".to_owned(), "santa".to_owned())
+            }
+            "pair" if source == recipient && self.pairs.get(&source)?.to_string() == m.author => {
+                let card = &self.players.get(self.pairs.get(&source)?)?.card;
+                if self.players.get(&source)?.revealed {
+                    ("recipient", card.name.clone(), card.avatar.clone())
+                } else {
+                    ("recipient", "Подопечный".to_owned(), String::new())
+                }
+            }
+            _ => return None,
+        };
+        let text = match (m.image, m.text.is_empty()) {
+            (Some(_), true) => "Фотография".into(),
+            (Some(_), false) => format!("Фотография\n{}", m.text),
+            (None, _) => m.text.clone(),
+        };
+        Some((
+            dialog,
+            crate::mail::ChatPreview {
+                sender,
+                avatar,
+                text,
+            },
+        ))
     }
 
     pub fn chat_image_ids(&self) -> impl Iterator<Item = Uuid> + '_ {

@@ -63,13 +63,9 @@ pub fn initialize(db: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-pub fn is_moderator(email: &str) -> bool {
-    email.eq_ignore_ascii_case("mursvyats@gmail.com")
-}
-
 pub fn moderator(db: &Connection, headers: &HeaderMap) -> ApiResult<()> {
     let email = account::signed_in(db, headers)?;
-    if is_moderator(&email) {
+    if crate::moderation::unlocked(db, headers, &email)? {
         Ok(())
     } else {
         Err(ApiError::new(
@@ -95,8 +91,8 @@ pub async fn upload(
     headers: HeaderMap,
     Json(input): Json<Upload>,
 ) -> ApiResult<StatusCode> {
-    let email = app
-        .database(move |db| account::signed_in(db, &headers))
+    let initial = headers.clone();
+    app.database(move |db| account::signed_in(db, &initial))
         .await?;
     let city = input.city.trim().to_owned();
     if city.is_empty() || city.chars().count() > 80 || city.chars().any(char::is_control) {
@@ -106,11 +102,21 @@ pub async fn upload(
     if country.len() != 2 || !country.bytes().all(|byte| byte.is_ascii_uppercase()) {
         return Err(ApiError::bad("Укажите страну."));
     }
-    let photo = tokio::task::spawn_blocking(move || prepare_photo(&input.photo))
-        .await
-        .map_err(ApiError::internal)??;
+    let photo = prepare_photo(input.photo).await?;
     app.database(move |db| {
-        db.execute(
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(ApiError::internal)?;
+        let email = account::signed_in(&tx, &headers)?;
+        let used = tx
+            .query_row(
+                "SELECT COUNT(*),COALESCE(SUM(length(jpeg)),0) FROM tree_photos WHERE email=?1",
+                [&email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(ApiError::internal)?;
+        crate::photo::quota(used, photo.jpeg.len(), 30, 30)?;
+        tx.execute(
             "INSERT INTO tree_photos(id, email, city, country, jpeg, width, height)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -124,6 +130,7 @@ pub async fn upload(
             ],
         )
         .map_err(ApiError::internal)?;
+        tx.commit().map_err(ApiError::internal)?;
         Ok(StatusCode::CREATED)
     })
     .await
@@ -493,7 +500,7 @@ pub async fn photo(
                 params![
                     id.to_string(),
                     email,
-                    email.as_deref().is_some_and(is_moderator)
+                    crate::moderation::unlocked(db, &headers, email.as_deref().unwrap_or(""))?
                 ],
                 |row| row.get(0),
             )
@@ -686,7 +693,8 @@ pub async fn update_home(
     Path(id): Path<Uuid>,
     Json(input): Json<HomeChoice>,
 ) -> ApiResult<Json<Featured>> {
-    app.database(move |db| moderator(db, &headers)).await?;
+    let initial = headers.clone();
+    app.database(move |db| moderator(db, &initial)).await?;
     if input.pinned && input.use_default {
         return Err(ApiError::bad("Выберите один фон для главной."));
     }
@@ -695,6 +703,7 @@ pub async fn update_home(
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApiError::internal)?;
+        moderator(&tx, &headers)?;
         let id = id.to_string();
         let mut photo = home_photo(&tx, &id)?;
         if input.pinned {
@@ -758,7 +767,8 @@ pub async fn review(
     Path(id): Path<Uuid>,
     Json(input): Json<Review>,
 ) -> ApiResult<StatusCode> {
-    app.database(move |db| moderator(db, &headers)).await?;
+    let initial = headers.clone();
+    app.database(move |db| moderator(db, &initial)).await?;
     let approved = input.approved;
     let previous = input.previous.as_str();
     let featured = decode_mask(input.mask.filter(|_| approved)).await?;
@@ -766,6 +776,7 @@ pub async fn review(
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApiError::internal)?;
+        moderator(&tx, &headers)?;
         let (mask, focus) = featured.unzip();
         let next = if approved { "approved" } else { "rejected" };
         let id = id.to_string();
