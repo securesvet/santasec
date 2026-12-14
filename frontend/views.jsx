@@ -3,7 +3,7 @@ import { Dynamic } from 'solid-js/web';
 import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
 import { makeJpeg } from './photo.js';
-import { drawDateInput } from './draw-schedule.js';
+import { drawCountdown, drawDateInput } from './draw-schedule.js';
 import { ModerateTrees, MyTrees, TreeGallery, TreeHomeEditor, TreeUpload } from './trees.jsx';
 
 const playPath = (state, panel) => gamePath(state.route.slug, 'play', panel);
@@ -124,7 +124,10 @@ function SettingsFields(props) {
       <Input label="Бюджет подарка, ₽" name="budget" value={settings().budget} maxLength={70} inputmode="decimal" placeholder="Например, 1 500" />
       <Input label="Дата обмена" name="date" value={settings().date ?? nextExchangeDate()} type="date" />
     </div>
-    <Area label="Правила обмена" name="rules" value={settings().rules} maxLength={2000} placeholder="Где и когда вручим подарки?" />
+    <div class="field">
+      <Area label="Описание и правила обмена" name="rules" value={settings().rules} maxLength={2000} placeholder="Где и когда вручим подарки?" />
+      <p class="small">Описание увидят все, у кого есть ссылка на приглашение.</p>
+    </div>
     <label class="field">Режим жеребьёвки
       <select name="draw-mode" onChange={event => setSelectedMode(event.currentTarget.value)}>
         <option value="circle" selected={mode() === 'circle'}>Круговая жеребьёвка</option>
@@ -306,15 +309,15 @@ function Games(props) {
   </>;
 }
 
+function exchangeDate(value) {
+  const date = new Date(value + 'T12:00:00');
+  return Number.isNaN(date.valueOf()) ? value : date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
 function GameInfo(props) {
-  const date = () => {
-    const value = props.settings.date;
-    const date = new Date(value + 'T12:00:00');
-    return Number.isNaN(date.valueOf()) ? value : date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
-  };
   return <div class="stack">
     <Show when={props.settings.budget}><p><strong>Бюджет</strong>{'  '}{formatBudget(props.settings.budget)}</p></Show>
-    <Show when={props.settings.date}><p><strong>Дата обмена</strong>{'  '}{date()}</p></Show>
+    <Show when={props.settings.date}><p><strong>Дата обмена</strong>{'  '}{exchangeDate(props.settings.date)}</p></Show>
     <Show when={props.settings.rules}><p class="card-text">{props.settings.rules}</p></Show>
   </div>;
 }
@@ -354,41 +357,94 @@ function GameHeading(props) {
   </Show>;
 }
 
+function InvitationCountdown(props) {
+  const seconds = () => Math.floor(Date.now() / 1000);
+  const [now, setNow] = createSignal(seconds());
+  const tick = () => setNow(seconds());
+  const interval = setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', tick);
+  onCleanup(() => {
+    clearInterval(interval);
+    document.removeEventListener('visibilitychange', tick);
+  });
+  const digits = createMemo(() => drawCountdown(props.at, now()));
+  return <Show when={props.at > now()} fallback={<h2>Проверяем статус жеребьёвки…</h2>}>
+    <h2>До жеребьёвки</h2>
+    <div class="invite-timer" classList={{ 'long-countdown': digits()[0].length > 2 }} role="timer" aria-label="До жеребьёвки">
+      <Index each={['дни', 'часы', 'минуты', 'секунды']}>{(unit, index) =>
+        <span><b>{digits()[index]}</b>{unit()}</span>
+      }</Index>
+    </div>
+    <p class="invite-schedule"><ScheduledDrawTime at={props.at} /></p>
+  </Show>;
+}
+
+function InvitationDetails(props) {
+  const settings = () => props.data.settings;
+  return <section class="panel invite-details">
+    <Show when={!props.data.drawn && props.data.draw_at}
+      fallback={<h2>{props.data.drawn ? 'Жеребьёвка проведена' : 'Жеребьёвка ещё не проведена'}</h2>}>
+      <InvitationCountdown at={props.data.draw_at} />
+    </Show>
+    <Show when={settings().budget || settings().date || settings().rules}>
+      <div class="invite-terms">
+        <Show when={settings().budget}><p>Бюджет подарка <strong>{formatBudget(settings().budget)}</strong></p></Show>
+        <Show when={settings().date}><p>Обмен подарками <strong>{exchangeDate(settings().date)}</strong></p></Show>
+        <Show when={settings().rules}><p class="card-text">{settings().rules}</p></Show>
+      </div>
+    </Show>
+    {props.children}
+  </section>;
+}
+
+function PersonalInvitation(props) {
+  const d = () => props.state.data;
+  return <div class="invite-page single">
+    <PageHeading title={d().settings.title} avatar={d().settings.avatar}
+      lead={d().cohost ? 'Вас пригласили стать соорганизатором' : 'Вас пригласили в игру'} />
+    <InvitationDetails data={d()}>
+      <p class="small">Приглашение для {props.state.account.email}</p>
+      <div class="actions invite-actions">
+        <Button kind="primary" action="accept-invitation">Принять приглашение <Garland /></Button>
+        <Link href="/games">Позже</Link>
+      </div>
+    </InvitationDetails>
+  </div>;
+}
+
 function Join(props) {
   const s = () => props.state;
   const d = () => s().data;
-  return <><PageHeading title={d().settings.title} lead={drawStatus(d().drawn)} avatar={d().settings.avatar} />
-    <div class="stack">
-      <Show when={s().route.panel === 'apply' && s().account?.email} fallback={
-        <div class="columns">
-          <Panel title="Жеребьёвка">
-            <GameInfo settings={d().settings} />
-            <ScheduledDraw at={d().draw_at} />
-            <Show when={!d().drawn} fallback={<p>Приём участников завершён.</p>}>
-              <div class="actions invite-actions"><Button action="join-start" kind="primary">Принять участие <Garland /></Button></div>
-              <Show when={!s().account?.email}><p class="small">Для участия войдите по email.</p></Show>
-            </Show>
-          </Panel>
-          <Panel title={'Участники · ' + d().count}>
-            <Show when={d().players.length} fallback={<Empty>Пока никто не присоединился.</Empty>}>
-              <ul class="roster game-roster"><For each={d().players}>{name =>
-                <li class="roster-name"><Portrait name={name} hat={d().drawn} /><strong>{name}</strong></li>
-              }</For></ul>
-            </Show>
-          </Panel>
-        </div>
+  const applying = () => s().route.panel === 'apply' && s().account?.email;
+  return <div class="invite-page">
+    <PageHeading title={d().settings.title} lead={applying() ? drawStatus(d().drawn) : 'Вас пригласили в игру'} avatar={d().settings.avatar} wide={!applying()} />
+    <Show when={applying()} fallback={
+      <div class="columns">
+        <InvitationDetails data={d()}>
+          <Show when={!d().drawn} fallback={<p>Приём участников завершён.</p>}>
+            <div class="actions invite-actions"><Button action="join-start" kind="primary">Принять участие <Garland /></Button></div>
+            <Show when={!s().account?.email}><p class="small">Для участия войдите по email</p></Show>
+          </Show>
+        </InvitationDetails>
+        <Panel title={'Участники · ' + d().count}>
+          <Show when={d().players.length} fallback={<Empty>Пока никто не присоединился.</Empty>}>
+            <ul class="roster game-roster"><For each={d().players}>{name =>
+              <li class="roster-name"><Portrait name={name} hat={d().drawn} /><strong>{name}</strong></li>
+            }</For></ul>
+          </Show>
+        </Panel>
+      </div>
+    }>
+      <div class="single stack"><Show when={!d().drawn} fallback={
+        <Panel title="Приём участников завершён"><p>Попросите организатора прислать вашу личную ссылку.</p></Panel>
       }>
-        <div class="single stack"><Show when={!d().drawn} fallback={
-          <Panel title="Приём участников завершён"><p>Попросите организатора прислать вашу личную ссылку.</p></Panel>
-        }>
-          <Panel title="Моя карточка">
-            <ScheduledDraw at={d().draw_at} />
-            <Form action="join"><CardFields settings={d().settings} card={s().account} email={null} pickAvatar /><div><Submit>Готово</Submit></div></Form>
-          </Panel>
-        </Show></div>
-      </Show>
-    </div>
-  </>;
+        <Panel title="Моя карточка">
+          <ScheduledDraw at={d().draw_at} />
+          <Form action="join"><CardFields settings={d().settings} card={s().account} email={null} pickAvatar /><div><Submit>Готово</Submit></div></Form>
+        </Panel>
+      </Show></div>
+    </Show>
+  </div>;
 }
 
 function PlayerBoard(props) {
@@ -878,13 +934,7 @@ const pages = {
   status: props => <><PageHeading {...props.state.status}/>
     <Show when={props.state.status.href}><div class="single"><Link href={props.state.status.href}>{props.state.status.action}</Link></div></Show>
   </>,
-  invitation: props => <><PageHeading title={props.state.data.title} />
-    <section class="panel single stack">
-      <h2>{props.state.data.cohost ? 'Вас пригласили стать соорганизатором' : 'Вас пригласили в игру'}</h2>
-      <p>Приглашение для {props.state.account.email}</p>
-      <div class="actions"><Button action="accept-invitation">Принять приглашение</Button><Link href="/games">Позже</Link></div>
-    </section>
-  </>,
+  invitation: PersonalInvitation,
   login: Login, profile: Profile, settings: NotificationSettings, create: Create, games: Games, join: Join, play: Play, manage: Manage,
   trees: TreeGallery, 'trees/upload': TreeUpload, 'trees/mine': MyTrees, 'trees/moderation': ModerateTrees,
   'trees/home': TreeHomeEditor,

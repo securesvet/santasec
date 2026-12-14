@@ -1018,6 +1018,10 @@ mod security_tests {
     #[tokio::test]
     async fn copied_invitations_require_consent_and_rotate_on_acceptance() {
         let (app, owner, guest, key) = setup();
+        let at = crate::model::now() as i64 + 3600;
+        call(&app, &owner, key, json!({"op":"schedule_draw", "at":at}))
+            .await
+            .unwrap();
         let card = Card {
             name: "Друг".into(),
             email: "guest@example.test".into(),
@@ -1037,6 +1041,10 @@ mod security_tests {
             .unwrap()
             .0;
         assert_eq!(info["invitation"], true);
+        assert_eq!(info["settings"]["title"], "Друзья");
+        assert_eq!(info["draw_at"], at);
+        assert_eq!(info["drawn"], false);
+        assert!(info["settings"].get("reciprocal").is_none());
         assert!(info.get("players").is_none());
         assert!(
             call(&app, &guest, invite, json!({"op":"visit"}))

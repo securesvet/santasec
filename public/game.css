@@ -64,13 +64,74 @@ body.game-festive { background: #172f25; }
 .game-roster { margin: 0; }
 .game-roster li { min-height: 69px; padding-block: 12px; }
 .roster-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.invite-actions { margin: 8px; }
 .game-roster > .roster-name strong { min-width: 0; overflow-wrap: anywhere; }
 .roster-you { margin-inline-start: 7px; color: var(--muted); font-size: .79rem; }
 .card-status { display: inline-flex; gap: 6px; align-items: baseline; color: var(--muted); font-size: .84rem; }
 .card-status span { font-size: 1.04em; font-weight: 650; color: #375c49; }
 .add-player > summary { padding-block: 0; }
 .add-player[open] > summary { margin-bottom: 12px; }
+
+/* Invitations */
+.invite-page { max-width: 1040px; margin-inline: auto; }
+.invite-page.single { max-width: 760px; }
+.invite-page .crumb { display: none; }
+.invite-page .page-head { gap: 6px; margin-bottom: 24px; }
+:is(.game-muted, .game-festive) .invite-page .page-head h1 { font-size: clamp(30px, 4.2vw, 52px); }
+.invite-page .panel { padding: clamp(20px, 2.5vw, 32px); }
+.invite-page .panel h2 { font: 400 clamp(24px, 2.4vw, 32px)/1.2 var(--font-holiday); letter-spacing: -.03em; }
+.invite-page .game-roster li { min-height: 62px; padding-block: 10px; }
+.invite-details { text-align: center; overflow-wrap: anywhere; }
+.invite-details > * + * { margin-top: 20px; }
+.invite-timer {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 18px auto 16px;
+  max-width: 440px;
+  container-type: inline-size;
+}
+.invite-timer span { display: grid; position: relative; gap: 4px; color: var(--muted); font-size: .875rem; }
+.invite-timer b {
+  font: 500 14cqi/1.08 var(--font-body);
+  letter-spacing: -.045em;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.invite-timer span + span::before {
+  content: ":";
+  position: absolute;
+  left: 0;
+  transform: translateX(-50%);
+  font: 400 10.5cqi/1.4 var(--font-body);
+  color: #bf9886;
+}
+.invite-timer.long-countdown { grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); }
+.invite-timer.long-countdown b { font-size: 11cqi; }
+.invite-timer.long-countdown span + span::before { font-size: 8cqi; }
+.invite-schedule { margin-top: 0; }
+.invite-terms {
+  margin-block: 24px 30px;
+  padding-block: 17px;
+  display: grid;
+  gap: 10px;
+  border-block: 1px solid var(--line);
+  text-align: left;
+}
+.invite-terms p:not(.card-text) { display: flex; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.invite-terms strong { font-weight: 600; }
+.invite-terms .card-text { min-width: 0; }
+.invite-actions { justify-content: center; margin-inline: 8px; gap: 20px; }
+.invite-actions .btn-primary { min-height: 50px; width: min(100%, 300px); font-size: 1rem; }
+@media (max-width: 850px) {
+  .invite-page .columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .invite-page .page-head { gap: 4px; margin-bottom: 17px; }
+  .invite-page .lede, .invite-terms, .invite-schedule { font-size: .875rem; }
+  .invite-timer { margin-block: 14px 12px; }
+  .invite-timer span { font-size: .75rem; }
+  .invite-terms { margin-block: 17px 23px; padding-block: 14px; }
+  .invite-details .small { margin-top: 15px; }
+}
 
 .portrait {
   --portrait-size: 42px;

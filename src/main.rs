@@ -274,9 +274,11 @@ async fn view(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Valu
         let key = auth(&headers)?;
         let (mut game, role) = game_from(&tx, key)?;
         if account::pending_for(&tx, &game, role, key, &email)? {
-            return Ok(Json(
-                json!({"invitation":true,"title":game.settings.title,"cohost":role==Role::CoHost}),
-            ));
+            let mut preview = invitation_details(&tx, &game)?;
+            preview["invitation"] = json!(true);
+            preview["title"] = json!(game.settings.title);
+            preview["cohost"] = json!(role == Role::CoHost);
+            return Ok(Json(preview));
         }
         account::authorize(&tx, role, key, &email)?;
         backfill_owner_participant(&tx, &mut game, role, &email)?;
@@ -294,6 +296,25 @@ async fn view(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Valu
     .await
 }
 
+// Keep invitation data separate from participant settings and private cards.
+fn invitation_details(db: &Connection, game: &Game) -> ApiResult<Value> {
+    let settings = &game.settings;
+    let avatar = if let Some(id) = avatar::stored_id(&settings.avatar) {
+        avatar::jpeg(db, id)?
+            .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
+            .unwrap_or_default()
+    } else {
+        settings.avatar.clone()
+    };
+    Ok(json!({
+        "settings": {
+            "title": settings.title, "avatar": avatar, "budget": settings.budget,
+            "date": settings.date, "rules": settings.rules,
+        },
+        "drawn": !game.pairs.is_empty(), "draw_at": game.draw_at(),
+    }))
+}
+
 async fn invitation_preview(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let key = auth(&headers)?;
     app.database(move |db| {
@@ -306,21 +327,19 @@ async fn invitation_preview(State(app): State<App>, headers: HeaderMap) -> ApiRe
         } else {
             false
         };
-        let settings = &game.settings;
-        let avatar = if let Some(id) = avatar::stored_id(&settings.avatar) {
-            avatar::jpeg(db, id)?
-                .map(|jpeg| format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
-                .unwrap_or_default()
-        } else {
-            settings.avatar.clone()
-        };
-        Ok(Json(json!({
-            "settings": {"title": settings.title, "avatar": avatar, "budget": settings.budget, "date": settings.date},
-            "players": game.players.values().map(|player| &player.card.name).collect::<Vec<_>>(),
-            "count": game.players.len(), "drawn": !game.pairs.is_empty(), "draw_at": game.draw_at(),
-            "slug": game_links::slug_for(db, game.owner)?, "already_joined": already_joined,
-        })))
-    }).await
+        let mut preview = invitation_details(db, &game)?;
+        preview["players"] = json!(
+            game.players
+                .values()
+                .map(|p| &p.card.name)
+                .collect::<Vec<_>>()
+        );
+        preview["count"] = json!(game.players.len());
+        preview["slug"] = json!(game_links::slug_for(db, game.owner)?);
+        preview["already_joined"] = json!(already_joined);
+        Ok(Json(preview))
+    })
+    .await
 }
 
 async fn stats(State(app): State<App>) -> ApiResult<Json<Value>> {
@@ -1328,12 +1347,15 @@ mod tests {
                 title: "Подарки коллегам".into(),
                 avatar: "fox".into(),
                 address: true,
-                rules: "Закрытые правила".into(),
+                rules: "Обмен в офисе\nв 18:00".into(),
+                questions: vec!["Частный вопрос".into()],
                 reciprocal: true,
                 ..Default::default()
             },
             false,
         );
+        let at = model::now() as i64 + 3600;
+        game.schedule_draw(Some(at)).unwrap();
         let (_, player) = game
             .add(
                 Card {
@@ -1368,7 +1390,9 @@ mod tests {
             .unwrap();
         assert_eq!(preview["players"], json!(["Участник"]));
         assert_eq!(preview["settings"]["avatar"], "fox");
-        assert_eq!(preview["settings"].as_object().unwrap().len(), 4);
+        assert_eq!(preview["settings"]["rules"], "Обмен в офисе\nв 18:00");
+        assert_eq!(preview["settings"].as_object().unwrap().len(), 5);
+        assert_eq!(preview["draw_at"], at);
         assert_eq!(preview["drawn"], false);
         for token in [game.owner, player, Uuid::new_v4()] {
             assert_eq!(

@@ -54,6 +54,7 @@ let toastTimer;
 let chatLoading = '';
 let chatRevision = 0;
 let rosterLoading = false;
+let nextInviteRefresh = 0;
 let drawTransition = false;
 let alertsEmail;
 let alertsRequest;
@@ -258,7 +259,7 @@ async function navigate(initial = false) {
       if (loaded.invitation) {
         app.inert = false;
         route.name = 'invitation';
-        setScreen({ name: 'invitation', data: loaded, account });
+        fresh(loaded);
         document.title = 'Приглашение · Тайный Санта';
         return;
       }
@@ -290,7 +291,7 @@ async function navigate(initial = false) {
 }
 
 function setGameAppearance() {
-  const gameScreen = ['manage', 'play', 'join'].includes(route.name);
+  const gameScreen = ['manage', 'play', 'join', 'invitation'].includes(route.name);
   const game = Boolean(data && gameScreen);
   const drawn = data?.draw_published ?? data?.drawn;
   const loadingGame = !data && (gameScreen || route.name === 'game');
@@ -316,6 +317,7 @@ function showStatus(status) {
 
 function render() {
   setGameAppearance();
+  if (route.name === 'join' || route.name === 'invitation') nextInviteRefresh = Date.now() + 60_000;
   renderProfileMenu();
   const enabled = route.name === 'manage' && tab === 'chat' || route.name === 'play' && route.panel === 'chat'
     && !(route.detail === 'recipient' && data?.drawn && !data.recipient);
@@ -331,7 +333,7 @@ function render() {
   }
   const local = route.name === 'games' ? getSaved().filter(item => item && /^\/?#\/(manage|play)\/[a-f0-9-]+$/i.test(item.href))
     .map(item => ({ ...item, href: item.href.startsWith('/') ? item.href : '/' + item.href })) : [];
-  if (['create', 'games', 'manage', 'play', 'join', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
+  if (['create', 'games', 'manage', 'play', 'join', 'invitation', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
     setScreen({ name: route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
       loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], galleryPage, signIn: requireLogin });
   } else {
@@ -960,13 +962,28 @@ async function refreshRoster() {
     || route.panel === 'chat' && !data?.drawn);
   const onManagerBoard = route.name === 'manage' && route.panel !== 'participant' && tab === 'draw'
     && !editId && !app.querySelector('.add-player[open]');
-  if (!data || data.quick || rosterLoading || drawTransition || document.hidden || !(onPlayerBoard || onManagerBoard)) return;
+  if (!data || data.quick || rosterLoading || drawTransition || document.hidden) return;
+  const preview = route.name === 'join' && (!account?.email || route.panel !== 'apply');
+  const invitation = preview || route.name === 'invitation';
+  if (invitation) {
+    // Recheck promptly at the deadline, otherwise avoid repeatedly downloading the game photo.
+    const due = data.draw_at && Date.now() >= data.draw_at * 1000;
+    if (data.drawn || (!due && Date.now() < nextInviteRefresh)) return;
+    nextInviteRefresh = Date.now() + 60_000;
+  } else if (!onPlayerBoard && !onManagerBoard) return;
   const pendingEdit = '[data-reveal-slot] .letter-show:not([data-letter-phase=opened]), .letter-pack, form:focus-within, button:disabled';
   if (app.querySelector(pendingEdit)) return;
   const before = data;
   rosterLoading = true;
   try {
-    const updated = await request('game');
+    const updated = await request(preview ? 'game/invitation' : 'game');
+    if (invitation) {
+      if (before !== data) return;
+      if (preview && updated.already_joined) return location.replace(gamePath(route.slug, 'play'));
+      if (!preview && !updated.invitation) return navigate(true);
+      if (JSON.stringify(before) !== JSON.stringify(updated)) fresh(updated);
+      return;
+    }
     if (before === data && !app.querySelector('.add-player[open], ' + pendingEdit) &&
       JSON.stringify(before) !== JSON.stringify(updated)) {
       if (!(before.draw_published ?? before.drawn) && (updated.draw_published ?? updated.drawn)) {

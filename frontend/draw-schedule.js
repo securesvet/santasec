@@ -14,3 +14,13 @@ export function readDrawDate(value, savedAt) {
   }
   return at;
 }
+
+export function drawCountdown(at, now) {
+  const seconds = Math.max(0, at - now);
+  return [
+    Math.floor(seconds / 86400),
+    Math.floor(seconds / 3600) % 24,
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ].map(part => String(part).padStart(2, '0'));
+}
