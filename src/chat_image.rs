@@ -64,8 +64,9 @@ pub async fn upload(
             width: photo.width,
             height: photo.height,
         };
+        let author = crate::chat_key(&tx, &game, key, role, &email, &input.channel)?;
         let chat = game.chat(
-            role,
+            author,
             ChatInput {
                 name: &input.channel,
                 target: input.target,

@@ -782,11 +782,15 @@ function localDay(at) {
 
 function ChatMessage(props) {
   const message = () => props.message;
-  const face = () => message().mine ? props.mine : props.contact;
-  const status = () => message().read ? 'Прочитано' : 'Отправлено';
+  const group = () => props.contact.key === 'group';
+  const face = () => group() ? { name: message().label, avatar: message().avatar }
+    : message().mine ? props.mine : props.contact;
+  const status = () => !message().read ? 'Отправлено'
+    : group() ? 'Прочитал хотя бы один участник' : 'Прочитано';
   return <article class="chat-line" classList={{ mine: message().mine }}>
     <Show when={face()}><ChatPortrait contact={face()} /></Show>
     <div class="chat-message">
+      <Show when={group()}><strong class="chat-author">{message().label}</strong></Show>
       <Show when={message().image}>{image => {
         const url = () => '/api/chat/images/' + image().id;
         return <a class="chat-image" href={url()} target="_blank" rel="noopener" aria-label="Открыть фотографию">
@@ -833,7 +837,7 @@ function Messages(props) {
   </Switch>;
 }
 
-function ChatComposer() {
+function ChatComposer(props) {
   const [photo, setPhoto] = createSignal();
   const [preparing, setPreparing] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -892,7 +896,7 @@ function ChatComposer() {
         <input type="file" accept="image/*,.heic,.heif" onChange={pickPhoto} disabled={preparing()} />
       </label>
       <label><span class="visually-hidden">Сообщение</span>
-        <textarea name="message" rows="1" maxLength={3000} placeholder="Сообщение" required={!photo()} />
+        <textarea name="message" rows="1" maxLength={3000} placeholder={props.group ? 'Сообщение для всех' : 'Сообщение'} required={!photo()} />
       </label>
       <button type="submit" class="btn btn-primary" disabled={preparing()}>Отправить</button>
     </div>
@@ -918,7 +922,7 @@ function Chat(props) {
           <Show when={contact().detail}><p>{contact().detail}</p></Show>
         </div></header>
         <div id="chat-log" class="chat-log" role="log"><Messages messages={props.messages} contact={contact()} mine={mine()} /></div>
-        <div class="chat-bottom"><Show when={contact().key} keyed><ChatComposer /></Show></div>
+        <div class="chat-bottom"><Show when={contact().key} keyed><ChatComposer group={contact().key === 'group'} /></Show></div>
       </div>
     </section>
   </Show>;

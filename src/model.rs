@@ -260,6 +260,22 @@ struct Message {
     read: bool,
 }
 
+impl Message {
+    fn group_sender<'a>(
+        &'a self,
+        players: &'a BTreeMap<Id, Player>,
+        settings: &'a Settings,
+    ) -> (&'a str, &'a str) {
+        if let Ok(id) = self.author.parse::<Id>() {
+            return match players.get(&id) {
+                Some(player) => (&player.card.name, &player.card.avatar),
+                None => (&self.label, ""),
+            };
+        }
+        (&self.label, &settings.avatar)
+    }
+}
+
 pub struct ChatOutcome {
     pub messages: Value,
     pub notification: Option<ChatNotification>,
@@ -288,6 +304,7 @@ pub struct ChatNotification {
 }
 
 pub enum ChatAudience {
+    Group(Uuid),
     Player(Id),
     Organizers(Id),
 }
@@ -576,7 +593,13 @@ impl Game {
         Ok(())
     }
 
-    pub fn chat(&mut self, role: Role, input: ChatInput<'_>) -> Result<ChatOutcome, ApiError> {
+    pub fn members(&self) -> impl Iterator<Item = (Uuid, Role)> + '_ {
+        self.links()
+            .filter(|(_, role)| role.manager() || matches!(role, Role::Player(_)))
+    }
+
+    pub fn chat(&mut self, key: Uuid, input: ChatInput<'_>) -> Result<ChatOutcome, ApiError> {
+        let role = self.role(key).ok_or_else(ApiError::missing)?;
         let ChatInput {
             name,
             target,
@@ -588,6 +611,29 @@ impl Game {
             return Err(ApiError::missing());
         }
         let (channel, author, label, destination) = match (role, name) {
+            (Role::Player(id), "group") => (
+                "group".into(),
+                id.to_string(),
+                self.players[&id].card.name.as_str(),
+                ChatAudience::Group(key),
+            ),
+            (role, "group") if role.manager() => {
+                // Distinguish cohosts without persisting an access token in the message.
+                let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+                let author =
+                    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest);
+                let label = if role == Role::Owner {
+                    "Организатор"
+                } else {
+                    "Соорганизатор"
+                };
+                (
+                    "group".into(),
+                    format!("host:{author}"),
+                    label,
+                    ChatAudience::Group(key),
+                )
+            }
             (Role::Player(id), "recipient") => {
                 let recipient = self
                     .pairs
@@ -669,7 +715,13 @@ impl Game {
                     message.read = true;
                     changed = true;
                 }
-                json!({"mine": mine, "label": message.label, "text": message.text, "image": message.image, "at": message.at, "read": mine && message.read})
+                let mut row = json!({"mine": mine, "label": message.label, "text": message.text, "image": message.image, "at": message.at, "read": mine && message.read});
+                if channel == "group" {
+                    let (name, avatar) = message.group_sender(&self.players, &self.settings);
+                    row["label"] = json!(name);
+                    row["avatar"] = json!(avatar);
+                }
+                row
             })
             .collect();
         Ok(ChatOutcome {
@@ -686,50 +738,60 @@ impl Game {
         recipient: Role,
     ) -> Option<(String, crate::mail::ChatPreview)> {
         let m = self.messages.iter().find(|m| m.id == Some(id))?;
-        let (kind, raw) = m.channel.split_once(':')?;
-        let source = raw.parse::<Id>().ok()?;
-        let (path, sender, avatar) = match (recipient, kind) {
-            (role, "host") if role.manager() && m.author == raw => {
-                let card = &self.players.get(&source)?.card;
-                (
-                    format!("manage#chat/{source}"),
-                    card.name.clone(),
-                    card.avatar.clone(),
-                )
-            }
-            (Role::Player(recipient), "host") if source == recipient && m.author == "host" => (
-                "play#chat/host".into(),
-                "Организаторы игры".to_owned(),
-                String::new(),
-            ),
-            (Role::Player(recipient), "pair")
-                if self.pairs.get(&source) == Some(&recipient) && m.author == raw =>
-            {
-                (
-                    "play#chat/santa".into(),
-                    "Тайный Санта".to_owned(),
-                    "santa".to_owned(),
-                )
-            }
-            (Role::Player(recipient), "pair")
-                if source == recipient && self.pairs.get(&source)?.to_string() == m.author =>
-            {
-                let card = &self.players.get(self.pairs.get(&source)?)?.card;
-                if self.players.get(&source)?.revealed {
+        let (path, sender, avatar) = if m.channel == "group" {
+            let path = match recipient {
+                Role::Player(id) if self.players.contains_key(&id) => "play#chat/group",
+                role if role.manager() => "manage#chat/group",
+                _ => return None,
+            };
+            let (name, avatar) = m.group_sender(&self.players, &self.settings);
+            (path.to_owned(), name.to_owned(), avatar.to_owned())
+        } else {
+            let (kind, raw) = m.channel.split_once(':')?;
+            let source = raw.parse::<Id>().ok()?;
+            match (recipient, kind) {
+                (role, "host") if role.manager() && m.author == raw => {
+                    let card = &self.players.get(&source)?.card;
                     (
-                        "play#chat/recipient".into(),
+                        format!("manage#chat/{source}"),
                         card.name.clone(),
                         card.avatar.clone(),
                     )
-                } else {
+                }
+                (Role::Player(recipient), "host") if source == recipient && m.author == "host" => (
+                    "play#chat/host".into(),
+                    "Организаторы игры".to_owned(),
+                    String::new(),
+                ),
+                (Role::Player(recipient), "pair")
+                    if self.pairs.get(&source) == Some(&recipient) && m.author == raw =>
+                {
                     (
-                        "play#chat/recipient".into(),
-                        "Подопечный".to_owned(),
-                        String::new(),
+                        "play#chat/santa".into(),
+                        "Тайный Санта".to_owned(),
+                        "santa".to_owned(),
                     )
                 }
+                (Role::Player(recipient), "pair")
+                    if source == recipient && self.pairs.get(&source)?.to_string() == m.author =>
+                {
+                    let card = &self.players.get(self.pairs.get(&source)?)?.card;
+                    if self.players.get(&source)?.revealed {
+                        (
+                            "play#chat/recipient".into(),
+                            card.name.clone(),
+                            card.avatar.clone(),
+                        )
+                    } else {
+                        (
+                            "play#chat/recipient".into(),
+                            "Подопечный".to_owned(),
+                            String::new(),
+                        )
+                    }
+                }
+                _ => return None,
             }
-            _ => return None,
         };
         let text = match (m.image, m.text.is_empty()) {
             (Some(_), true) => "Фотография".into(),
@@ -760,6 +822,9 @@ impl Game {
             .messages
             .iter()
             .find(|message| message.image.is_some_and(|photo| photo.id == image))?;
+        if message.channel == "group" {
+            return Some(self.members().map(|(key, _)| key).collect());
+        }
         let (kind, id) = message.channel.split_once(':')?;
         let id = id.parse::<Id>().ok()?;
         let player = self.players.get(&id)?;

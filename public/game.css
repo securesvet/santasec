@@ -558,6 +558,8 @@ body:has(.avatar-crop[open]) { overflow: hidden; }
   border: 1px solid #dfdac9; border-radius: 9px 9px 9px 2px;
   line-height: 1.4;
 }
+.chat-author { min-width: 0; color: #854131; font-size: .83rem; font-weight: 650; }
+.chat-line.mine .chat-author { color: #27563c; }
 .chat-line.mine .chat-message { background: #d3e2cf; border-color: #bfceb9; border-radius: 9px 9px 2px 9px; }
 .chat-image { display: block; width: min(320px, 100%); max-width: 100%; border-radius: 6px; overflow: clip; background: #e9e9dc; }
 .chat-image img { display: block; width: 100%; height: auto; max-height: min(44vh, 360px); object-fit: contain; }

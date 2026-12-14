@@ -417,8 +417,34 @@ fn annotate_game_view(
     Ok(view)
 }
 
+// Use the same player identity in the shared room from either dashboard.
+// Pending invitations do not count as membership.
+fn chat_key(
+    db: &Connection,
+    game: &Game,
+    key: Uuid,
+    role: Role,
+    email: &str,
+    channel: &str,
+) -> ApiResult<Uuid> {
+    if channel == "group"
+        && role.manager()
+        && let Some((player, _)) = account::membership(db, game, email, Some("play"))?
+        && account::linked_email(db, player)?.as_deref() == Some(email)
+    {
+        return Ok(player);
+    }
+    Ok(key)
+}
+
 fn notify_chat(db: &Connection, game: &Game, notice: ChatNotification) -> ApiResult<()> {
+    let title = if matches!(notice.audience, ChatAudience::Group(_)) {
+        "Новое сообщение в общем чате"
+    } else {
+        "Новое сообщение"
+    };
     let (recipients, sender) = match notice.audience {
+        ChatAudience::Group(key) => (game.members().collect(), account::linked_email(db, key)?),
         ChatAudience::Player(id) => (vec![(game.players[&id].key, Role::Player(id))], None),
         ChatAudience::Organizers(id) => (
             std::iter::once((game.owner, Role::Owner))
@@ -439,7 +465,7 @@ fn notify_chat(db: &Connection, game: &Game, notice: ChatNotification) -> ApiRes
                 .message_preview(notice.message, role)
                 .ok_or_else(ApiError::missing)?;
             let href = format!("/game/{slug}/{path}");
-            notifications::push(db, &email, "Новое сообщение", &game.settings.title, &href)?;
+            notifications::push(db, &email, title, &game.settings.title, &href)?;
             let thread = path.rsplit('/').next().unwrap_or(&path);
             chat_mail::enqueue_member(db, &email, member, Some(notice.message), thread)?;
         }
@@ -810,8 +836,9 @@ async fn action(
             mark_read,
         } = &action
         {
+            let author = chat_key(&transaction, &game, key, role, &email, channel)?;
             let chat = game.chat(
-                role,
+                author,
                 ChatInput {
                     name: channel,
                     target: *target,
@@ -1456,7 +1483,7 @@ mod tests {
 
         let mut chat = |id, name, text| {
             game.chat(
-                Role::Player(id),
+                game.players[&id].key,
                 ChatInput {
                     name,
                     target: None,
@@ -1510,6 +1537,196 @@ mod tests {
         };
         assert_eq!(parse_pins(pins).unwrap(), Pairs::from([(1, 3), (2, 1)]));
         assert!(parse_pins(BTreeMap::from([("01".into(), 2)])).is_err());
+    }
+
+    #[test]
+    fn group_chat_survives_draw_and_reset_without_mixing_private_messages() {
+        let mut game = Game::new(Settings::default(), false);
+        let (first, player) = game
+            .add(
+                Card {
+                    name: "Оля".into(),
+                    avatar: "fox".into(),
+                    email: "olya@example.test".into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let (_, other) = game
+            .add(
+                Card {
+                    name: "Иван".into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        let cohost = model::token();
+        game.cohosts.push(cohost);
+        let input = |text| ChatInput {
+            name: "group",
+            target: None,
+            text,
+            image: None,
+            mark_read: true,
+        };
+        for key in [game.lobby, game.results, model::token()] {
+            assert!(game.chat(key, input(None)).is_err());
+            assert!(game.chat(key, input(Some("Нет доступа"))).is_err());
+        }
+        let photo = model::ChatImage {
+            id: model::token(),
+            width: 8,
+            height: 8,
+        };
+        let sent = game
+            .chat(
+                player,
+                ChatInput {
+                    image: Some(photo),
+                    ..input(Some("Всем привет"))
+                },
+            )
+            .unwrap();
+        let message = sent.notification.unwrap().message;
+        assert_eq!(sent.messages[0]["mine"], true);
+        assert!(game.message_preview(message, Role::Join).is_none());
+        assert_eq!(
+            game.message_preview(message, Role::CoHost).unwrap().0,
+            "manage#chat/group"
+        );
+        game.chat(game.owner, input(Some("Привет!"))).unwrap();
+        let group = game.chat(cohost, input(None)).unwrap().messages;
+        assert_eq!(group[0]["label"], "Оля");
+        assert_eq!(group[0]["avatar"], "fox");
+        assert_eq!(group[1]["mine"], false);
+        assert!(!group.to_string().contains("@example.test"));
+        assert!(!group.to_string().contains(&player.to_string()));
+        let viewers = game.chat_image_viewers(photo.id).unwrap();
+        assert_eq!(viewers.len(), 4);
+        for key in [game.owner, cohost, player, other] {
+            assert!(viewers.contains(&key));
+        }
+        game.publish(&Pairs::new()).unwrap();
+        game.chat(
+            other,
+            ChatInput {
+                name: "santa",
+                ..input(Some("Секрет"))
+            },
+        )
+        .unwrap();
+        let group = game
+            .chat(player, input(Some("После жеребьёвки")))
+            .unwrap()
+            .messages;
+        assert_eq!(group[0]["read"], true);
+        assert_eq!(group.as_array().unwrap().len(), 3);
+        assert!(!group.to_string().contains("Секрет"));
+        game.reset();
+        game.remove(first).unwrap();
+        assert!(game.chat(player, input(None)).is_err());
+        assert!(!game.chat_image_viewers(photo.id).unwrap().contains(&player));
+        assert_eq!(
+            game.chat(other, input(None)).unwrap().messages[2]["text"],
+            "После жеребьёвки"
+        );
+    }
+
+    #[test]
+    fn group_notifications_use_verified_members_once_per_account() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for schema in [
+            GAME_SCHEMA,
+            account::SCHEMA,
+            chat_mail::SCHEMA,
+            game_links::SCHEMA,
+            notifications::SCHEMA,
+        ] {
+            db.execute_batch(schema).unwrap();
+        }
+        let mut game = Game::new(Settings::default(), false);
+        let mut add = |name: &str| {
+            game.add(
+                Card {
+                    name: name.into(),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap()
+            .1
+        };
+        let host = add("Аня");
+        let sender = add("Коля");
+        let pending = add("Боря");
+        let muted = add("Юля");
+        let tx = db.transaction().unwrap();
+        save(&tx, &game).unwrap();
+        for (key, email) in [
+            (game.owner, "host@example.test"),
+            (host, "host@example.test"),
+            (sender, "friend@example.test"),
+            (pending, "pending@example.test"),
+            (muted, "muted@example.test"),
+        ] {
+            account::save_link(&tx, email, key, key == pending).unwrap();
+        }
+        tx.execute("INSERT INTO notification_preferences(email,enabled,messages,draws) VALUES('muted@example.test',1,0,1)",[]).unwrap();
+        let author = chat_key(
+            &tx,
+            &game,
+            game.owner,
+            Role::Owner,
+            "host@example.test",
+            "group",
+        )
+        .unwrap();
+        assert_eq!(author, host);
+        for key in [sender, author] {
+            let chat = game
+                .chat(
+                    key,
+                    ChatInput {
+                        name: "group",
+                        target: None,
+                        text: Some("Привет"),
+                        image: None,
+                        mark_read: false,
+                    },
+                )
+                .unwrap();
+            let _ = finish_chat(&tx, &game, chat).unwrap();
+        }
+        for table in ["chat_mail", "notifications"] {
+            let total: i64 = tx
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(total, 2);
+        }
+        for (email, path, name) in [
+            ("host@example.test", "manage#chat/group", "Коля"),
+            ("friend@example.test", "play#chat/group", "Аня"),
+        ] {
+            let payload: String = tx
+                .query_row(
+                    "SELECT payload FROM chat_mail WHERE email=?1",
+                    [email],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let Some(mail::Notice::Chat {
+                href,
+                preview: Some(preview),
+                ..
+            }) = chat_mail::resolve(&tx, email, &payload).unwrap()
+            else {
+                panic!()
+            };
+            assert!(href.ends_with(path));
+            assert_eq!(preview.sender, name);
+        }
     }
 
     #[tokio::test]
@@ -1660,7 +1877,7 @@ mod tests {
         assert_eq!(
             call(
                 recipient,
-                json!({"op":"chat","channel":"group","text":"Всем привет"})
+                json!({"op":"chat","channel":"group","target":third,"text":"Всем привет"})
             )
             .await
             .unwrap_err()

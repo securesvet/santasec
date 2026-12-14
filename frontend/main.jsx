@@ -167,7 +167,7 @@ function configureGamePanel() {
   if (name === 'play') activeChat = detail || '';
   if (name === 'manage' && !data.quick) {
     tab = 'chat';
-    activeChat = detail ? 'host:' + detail : '';
+    activeChat = detail && detail !== 'group' ? 'host:' + detail : 'group';
   }
 }
 
@@ -424,10 +424,14 @@ async function packCard(card, destination) {
 }
 
 function chatContacts(role = route.name) {
-  if (role === 'manage') return data.players.map(p => ({
+  const group = {
+    key: 'group', name: 'Общий чат', avatar: data.settings.avatar || 'snowman',
+    detail: 'Сообщения видят все участники и организаторы игры',
+  };
+  if (role === 'manage') return [group, ...data.players.map(p => ({
     key: 'host:' + p.id, name: p.card.name, avatar: p.card.avatar,
-  }));
-  const contacts = [];
+  }))];
+  const contacts = [group];
   if (data.recipient) contacts.push({
     key: 'recipient', name: data.recipient.name, avatar: data.recipient.avatar, detail: 'Ваш подопечный',
   });
@@ -674,6 +678,9 @@ async function handleClick(type, value) {
     }
     case 'chat-select':
       activeChat = value;
+      route.panel = 'chat';
+      route.detail = value.replace(/^host:/, '');
+      replacePath(gamePath(route.slug, route.name, 'chat/' + route.detail));
       render();
       app.querySelector('.chat-contacts button[aria-pressed=true]')?.focus({ preventScroll: true });
       break;
