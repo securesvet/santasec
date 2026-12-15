@@ -180,11 +180,20 @@
             </span>
           </a>
         </div>
-        <a class="close-photo" href="/create" aria-label="Открыть форму создания игры" data-visual>
-          <img class="envelope-photo" src="/assets/envelope.webp" srcset="/assets/envelope-small.webp 640w, /assets/envelope.webp 1100w"
-            sizes="(max-width: 720px) calc(100vw - 36px), 900px" width="1100" height="881" loading="lazy"
-            alt="">
-        </a>
+        <div class="home-paper" data-visual>
+          <a class="recipient-preview" href="/create" aria-label="Развернуть бумажку и перейти к созданию игры">
+            <span class="closed-paper" aria-hidden="true">
+              <img data-paper src="/assets/letter-unfold.webp" loading="lazy" alt="">
+            </span>
+            <span class="paper-caption">Развернуть</span>
+          </a>
+          <template>
+            <div class="recipient-card">
+              <span class="letter-frame" aria-hidden="true"></span>
+              <img src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="Тайный Санта">
+            </div>
+          </template>
+        </div>
       </div>
       <div class="footer-line">
         <a class="brand" href="/"><img class="brand-logo" src="/assets/santa-wordmark-wide.webp" width="816" height="184" alt="Тайный Санта"></a>

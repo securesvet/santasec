@@ -5,7 +5,7 @@ import { uploadPortrait } from './avatar-crop.jsx';
 import { previewTreeInFrame } from './tree-home-preview.jsx';
 import { gamePath, invitePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
-import { envelope, portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
+import { portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
 import { connectChat } from './chat-live.js';
 import { readDrawDate } from './draw-schedule.js';
 
@@ -66,7 +66,6 @@ let drawTransition = false;
 let alertsEmail;
 let alertsRequest;
 let chatViewKey = '';
-let revealing = false;
 const treePages = ['trees', 'trees/upload', 'trees/mine', 'trees/moderation', 'trees/home'];
 
 const e = (value = '') => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -123,8 +122,6 @@ function onHome(hash, initial) {
   app.hidden = true;
   document.body.classList.remove('in-app');
   document.title = 'Тайный Санта — бесплатная жеребьёвка онлайн';
-  const letter = document.querySelector('.close-photo');
-  if (!letter.querySelector('.envelope-art')) letter.insertAdjacentHTML('afterbegin', envelope());
   loadSantaCount();
   requestAnimationFrame(() => {
     const anchor = ['#how', '#faq', '#content'].includes(hash) && document.getElementById(hash.slice(1));
@@ -204,7 +201,6 @@ async function navigate(initial = false) {
   editId = null;
   if (!viaParticipant) shownPairs = proposed = null;
   activeChat = '';
-  revealing = false;
   app.inert = sameGame && !sameRole;
   app.classList.toggle('tree-gallery-page', name === 'trees');
   if (!name) {
@@ -354,7 +350,7 @@ function render() {
     .map(item => ({ ...item, href: item.href.startsWith('/') ? item.href : '/' + item.href })) : [];
   if (['create', 'games', 'manage', 'play', 'join', 'invitation', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
     setScreen({ name: enabled ? 'chat' : route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
-      loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], galleryPage, signIn: requireLogin });
+      loginChallenge, loginEmail, activeChat, games: [...accountGames, ...local], galleryPage, signIn: requireLogin });
   } else {
     showStatus({ title: 'Страница не найдена' });
   }
@@ -852,24 +848,21 @@ async function handleClick(type, value) {
     case 'reveal': {
       const current = generation;
       const followDialog = route.panel === 'chat' && route.detail === 'recipient';
-      revealing = true;
-      render();
-      const scene = app.querySelector('[data-letter-phase]');
-      let disposePreview;
+      const scene = app.querySelector('[data-reveal-slot]');
+      const updated = await action('reveal');
+      if (current !== generation) return;
+      const preview = document.createElement('div');
+      preview.inert = true;
+      const dispose = mountSolid(() => <RecipientCard recipient={updated.recipient} settings={updated.settings}
+        chatHref={updated.quick ? null : playPath('chat/recipient')} />, preview);
       try {
-        const updated = await action('reveal');
-        data = updated;
-        const preview = document.createElement('div');
-        disposePreview = mountSolid(() => <RecipientCard recipient={updated.recipient} settings={updated.settings}
-          chatHref={updated.quick ? null : playPath('chat/recipient')} />, preview);
-        await playReveal(scene, letterFace(updated.recipient, true), preview.firstChild);
+        await playReveal(scene, preview);
       } finally {
+        dispose();
         if (generation === current) {
-          revealing = false;
-          render();
+          fresh(updated);
           if (!followDialog) app.querySelector('.recipient-name h2')?.focus({ preventScroll: true });
         }
-        disposePreview?.();
       }
       break;
     }
@@ -1014,6 +1007,38 @@ document.addEventListener('keydown', event => {
   }
 });
 
+document.querySelector('.home-paper a')?.addEventListener('click', async event => {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.currentTarget;
+  const scene = link.parentElement;
+  event.preventDefault();
+  if (scene.hasAttribute('aria-busy')) return;
+  const current = generation;
+  const slot = document.createElement('div');
+  slot.append(scene.querySelector('template').content.cloneNode(true));
+  scene.setAttribute('aria-busy', 'true');
+  let leftPage = false;
+  const reset = () => {
+    leftPage = true;
+    slot.remove();
+    delete scene.dataset.unfold;
+    scene.removeAttribute('aria-busy');
+  };
+  // Returning from another link mid-animation must not redirect to /create.
+  window.addEventListener('pagehide', reset, { once: true });
+  try {
+    await playReveal(scene, slot);
+    if (slot.isConnected && !leftPage) await new Promise(resolve => setTimeout(resolve, 550));
+  } finally {
+    if (!leftPage && generation === current) {
+      location.assign(link.href);
+    } else {
+      window.removeEventListener('pagehide', reset);
+      reset();
+    }
+  }
+});
+
 document.querySelector('.skip-link').addEventListener('click', event => {
   event.preventDefault();
   const target = home.hidden ? app : document.querySelector('#content');
@@ -1049,7 +1074,7 @@ async function refreshRoster() {
     if (data.drawn || (!due && Date.now() < nextInviteRefresh)) return;
     nextInviteRefresh = Date.now() + 60_000;
   } else if (!onPlayerBoard && !onManagerBoard && !chatBeforeDraw) return;
-  const pendingEdit = '[data-reveal-slot] .letter-show:not([data-letter-phase=opened]), .letter-pack, form:focus-within, button:disabled';
+  const pendingEdit = '[data-reveal-slot][data-unfold], .letter-pack, form:focus-within, button:disabled';
   if (app.querySelector(pendingEdit)) return;
   const before = data;
   rosterLoading = true;

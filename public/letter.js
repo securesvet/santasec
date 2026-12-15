@@ -28,7 +28,7 @@ export function portrait(avatar, name, hat = false) {
   </span>`;
 }
 
-export function envelope() {
+function envelope() {
   return `<span class="envelope-art" aria-hidden="true">
     <span class="envelope">
       <span class="envelope-base"></span>
@@ -50,19 +50,6 @@ export function envelope() {
   </span>`;
 }
 
-export function sealedLetter(automatic = false) {
-  return `<section class="letter-show" data-letter-phase="sealed">
-    <button type="button" class="letter-trigger${automatic ? ' automatic' : ''}" data-action="reveal"${automatic ? ' disabled' : ''}>
-      <span class="letter-image">
-        ${envelope()}
-        <img class="envelope-photo" src="/assets/envelope.webp" alt="" width="1100" height="881">
-      </span>
-      <span class="btn btn-primary">Развязать ленту</span>
-    </button>
-    <div data-letter-result hidden inert></div>
-  </section>`;
-}
-
 export function packingLetter(face) {
   return `<div class="letter-show letter-pack" data-letter-phase="sealed">
     <div class="letter-image">${envelope()}</div>
@@ -70,32 +57,88 @@ export function packingLetter(face) {
   </div>`;
 }
 
-async function playPhase(scene, phase) {
-  scene.dataset.letterPhase = phase;
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  await Promise.allSettled((scene.getAnimations?.({ subtree: true }) || []).map(animation => animation.finished));
-}
-
-export async function playReveal(scene, face, result) {
-  const slot = scene.querySelector('[data-letter-result]');
-  scene.querySelector('[data-note-face]').innerHTML = face;
-  slot.replaceChildren(result);
-  slot.hidden = false;
-  const trigger = scene.querySelector('.letter-trigger');
-  trigger.setAttribute('aria-busy', 'true');
-  trigger.querySelector('.btn').textContent = 'Открываем письмо…';
-  await playPhase(scene, 'opening');
-  if (!scene.isConnected) return;
-  scene.dataset.letterPhase = 'opened';
-  slot.inert = false;
-  slot.querySelector('h2')?.focus({ preventScroll: true });
+// Twenty poses of the same sheet, rendered in reading order in a 5 × 4 atlas.
+// Only the blank paper is pre-rendered. The live card shows through as it flattens.
+export async function playReveal(scene, slot) {
+  const atlas = scene?.querySelector('[data-paper]');
+  if (!atlas || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  // Keep the preview in place while loading. Never block a reveal on a slow image.
+  const ready = await Promise.race([
+    atlas.decode().then(() => true, () => false),
+    new Promise(resolve => setTimeout(() => resolve(false), 600)),
+  ]);
+  if (!ready || !scene.isConnected) return;
+  const paper = document.createElement('div');
+  paper.className = 'unfold-paper';
+  paper.setAttribute('aria-hidden', 'true');
+  paper.style.setProperty('--sheet', `url("${atlas.src}")`);
+  const start = scene.offsetHeight;
+  const width = scene.clientWidth;
+  const origin = atlas.parentElement.getBoundingClientRect();
+  const center = origin.top + origin.height / 2 - scene.getBoundingClientRect().top;
+  const scale = atlas.offsetWidth / 5 / (width * 1.05);
+  scene.dataset.unfold = '';
+  scene.append(slot);
+  const height = slot.offsetHeight;
+  // Keep the ball round on narrow screens and long letters readable from the top.
+  const sheet = Math.min(height, width * 1.18);
+  const round = width * atlas.naturalHeight * 5 / (sheet * atlas.naturalWidth * 4);
+  paper.style.height = sheet * 1.05 + 'px';
+  slot.replaceWith(paper);
+  paper.append(slot);
+  // Keep the fold, rotation and ink in sync at eight frames per second.
+  const frameMs = 125;
+  const poses = [0, 0, 1, 3, 4, 5, 7, 8, 10, 11, 12, 14, 15, 17, 18, 19];
+  const frames = poses.map(i => {
+    const position = `${i % 5 * 25}% ${Math.floor(i / 5) * 100 / 3}%`;
+    return { backgroundPosition: position, maskPosition: position };
+  });
+  const reveal = (offset, size, opacity) => ({
+    offset, opacity,
+    maskSize: `${size * 100}% ${size * sheet}px`,
+    maskPosition: `50% ${(.44 - size / 2) * sheet}px`,
+  });
+  const timing = {
+    duration: poses.length * frameMs,
+    easing: `steps(${poses.length}, jump-none)`,
+    fill: 'both',
+  };
+  const animations = [
+    scene.animate([
+      { height: start + 'px' },
+      { height: start + 'px', offset: 0.25 },
+      { height: sheet + 'px', offset: 0.8 },
+      { height: sheet + 'px' },
+    ], timing),
+    paper.animate(frames, timing),
+    paper.animate([
+      { transform: `translateY(${center - sheet / 2}px) rotate(-16deg) scale(${scale}) scaleY(${round})` },
+      { transform: `translateY(${start * .46 - sheet / 2}px) rotate(9deg) scale(1.13) scaleY(${round})`, offset: .2 },
+      { transform: 'translateY(0) rotate(-3deg) scale(.99)', offset: .64 },
+      { transform: 'none' },
+    ], timing),
+    slot.animate([
+      reveal(0, 0, 0),
+      reveal(.42, 0, 0),
+      reveal(.71, .93, .91),
+      reveal(1, 2.65, 1),
+    ], timing),
+  ];
+  await Promise.allSettled(animations.map(animation => animation.finished));
+  animations.forEach(animation => animation.cancel());
+  paper.replaceWith(slot);
+  if (height > sheet && scene.isConnected) {
+    await scene.animate([{ height: sheet + 'px' }, { height: height + 'px' }],
+      { duration: 2 * frameMs, easing: 'steps(2, end)' }).finished.catch(() => {});
+  }
 }
 
 export async function playPack(scene) {
   scene.querySelector('[data-note-face]').append(scene.querySelector('[data-pack-face]').content);
-  await playPhase(scene, 'packing');
+  scene.dataset.letterPhase = 'packing';
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  await Promise.allSettled((scene.getAnimations?.({ subtree: true }) || []).map(animation => animation.finished));
 }
-
 
 export async function stormTransition(update) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {

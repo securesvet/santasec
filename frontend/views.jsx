@@ -1,6 +1,6 @@
 import { For, Index, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
-import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
+import { portraits, photoSource, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
 import { makeJpeg } from './photo.js';
 import { drawCountdown, drawDateInput } from './draw-schedule.js';
@@ -182,6 +182,7 @@ function CardDetails(props) {
 
 export function RecipientCard(props) {
   return <article class="recipient-card">
+    <span class="letter-frame" aria-hidden="true" />
     <div class="recipient-name">
       <Portrait avatar={props.recipient.avatar} name={props.recipient.name} hat />
       <div><p>Ваш подопечный</p><h2 tabindex="-1">{props.recipient.name}</h2></div>
@@ -192,13 +193,14 @@ export function RecipientCard(props) {
 }
 
 function RecipientPreview(props) {
-  return <div class="recipient-card recipient-preview">
-    <div class="recipient-preview-art" aria-hidden="true">
-      <div class="recipient-preview-name"><span></span><i></i></div>
-      <div class="recipient-preview-wishes"><span></span><span></span><span></span></div>
-    </div>
-    <button type="button" class="btn btn-primary awaiting-reveal" data-action="reveal">
-      Узнать подопечного <Show when={props.festive}><Garland /></Show>
+  return <div data-reveal-slot>
+    <button type="button" class="recipient-preview" data-action="reveal">
+      <span class="closed-paper" aria-hidden="true">
+        <img data-paper src="/assets/letter-unfold.webp" alt="" />
+      </span>
+      <span class="btn btn-primary awaiting-reveal">
+        Узнать подопечного <Show when={props.festive}><Garland /></Show>
+      </span>
     </button>
   </div>;
 }
@@ -456,18 +458,13 @@ function PlayerBoard(props) {
         <h2>Жеребьёвка</h2><GameInfo settings={d().settings} />
         <ScheduledDraw at={d().draw_at} />
         <div><Link href={playPath(s(), 'chat/host')} kind="quiet">Написать организатору</Link></div>
-        <Show when={d().draw_published && !d().drawn}><p class="small">Ваше письмо появится после распределения новых участников.</p></Show>
-        <Show when={props.locked}><p>Откройте письмо, чтобы перейти в диалог с подопечным.</p></Show>
+        <Show when={d().draw_published && !d().drawn}><p class="small">Вы сможете узнать подопечного после распределения новых участников.</p></Show>
+        <Show when={props.locked}><p>Узнайте подопечного, чтобы перейти в чат.</p></Show>
       </section>
       <Show when={d().drawn}>
-        <div data-reveal-slot>
-            <Switch fallback={<RecipientPreview festive={d().draw_published} />}>
-            <Match when={s().revealing}><Motion markup={sealedLetter(true)} /></Match>
-            <Match when={d().recipient}>
-              <RecipientCard recipient={d().recipient} settings={d().settings} chatHref={playPath(s(), 'chat/recipient')} />
-            </Match>
-          </Switch>
-        </div>
+        <Show when={d().recipient} fallback={<RecipientPreview festive={d().draw_published} />}>
+          <RecipientCard recipient={d().recipient} settings={d().settings} chatHref={playPath(s(), 'chat/recipient')} />
+        </Show>
       </Show>
     </div>
     <Panel title="Участники" class="game-roster-panel">
@@ -490,10 +487,11 @@ function Play(props) {
   const locked = () => s().route.panel === 'chat' && s().route.detail === 'recipient' && d().drawn && !d().recipient;
   const active = () => s().route.panel === 'card' ? 'card' : 'draw';
   return <><GameHeading state={s()} play />
-    <Show when={!d().quick} fallback={<div class="single stack"><Switch fallback={<Motion markup={sealedLetter()} />}>
-      <Match when={s().revealing}><Motion markup={sealedLetter(true)} /></Match>
-      <Match when={d().recipient}><RecipientCard recipient={d().recipient} settings={d().settings} /></Match>
-    </Switch></div>}>
+    <Show when={!d().quick} fallback={<div class="single stack">
+      <Show when={d().recipient} fallback={<RecipientPreview />}>
+        <RecipientCard recipient={d().recipient} settings={d().settings} />
+      </Show>
+    </div>}>
       <nav class="tabs player-tabs" aria-label="Игра">
         <For each={[['draw', 'Жеребьёвка'], ['card', 'Моя карточка'], ['chat', 'Чат']]}>{([key, title]) =>
           <a class={'btn btn-' + (active() === key ? 'primary' : 'quiet')} href={playPath(s(), key)}
@@ -982,7 +980,7 @@ const pages = {
   login: Login, profile: Profile, settings: NotificationSettings, create: Create, games: Games, join: Join, play: Play, manage: Manage,
   trees: TreeGallery, 'trees/upload': TreeUpload, 'trees/mine': MyTrees, 'trees/moderation': ModerateTrees,
   'trees/home': TreeHomeEditor,
-  results: props => <PageHeading title={props.state.data.title} lead="Попросите организатора прислать вашу личную ссылку, чтобы открыть письмо." />,
+  results: props => <PageHeading title={props.state.data.title} lead="Попросите организатора прислать вашу личную ссылку, чтобы узнать подопечного." />,
   privacy: () => <><PageHeading title="Приватность" /><div class="panel single stack">
     <p>Для участия нужен вход по email. Созданные игры и игры, в которых вы участвуете, появляются в разделе «Мои игры».</p>
     <p>Аватарку из игры видят её участники и организаторы. В настройках можно скрыть текст сообщений в письмах.</p>
