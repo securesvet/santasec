@@ -1,5 +1,5 @@
 use crate::{
-    ApiError, ApiResult, App, account, auth, finish_chat, game_from,
+    ApiError, ApiResult, App, account, auth, commit_chat, game_from,
     model::{ChatImage, ChatInput, Game},
     photo::prepare_photo,
 };
@@ -41,6 +41,7 @@ pub async fn upload(
 ) -> ApiResult<Json<Value>> {
     let key = auth(&headers)?;
     let initial = headers.clone();
+    let live = app.live.clone();
     app.database(move |db| account::signed_in(db, &initial))
         .await?;
     let photo = prepare_photo(input.photo).await?;
@@ -85,9 +86,7 @@ pub async fn upload(
             params![image.id.to_string(), email, photo.jpeg.len() as i64],
         )
         .map_err(ApiError::internal)?;
-        let messages = finish_chat(&tx, &game, chat)?;
-        tx.commit().map_err(ApiError::internal)?;
-        Ok(messages)
+        commit_chat(tx, &game, chat, &live, &email)
     })
     .await
 }

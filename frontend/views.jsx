@@ -1,4 +1,4 @@
-import { For, Index, Match, Show, Switch, createMemo, createSignal, onCleanup } from 'solid-js';
+import { For, Index, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import { portraits, photoSource, sealedLetter, packingLetter } from '../public/letter.js';
 import { gamePath, invitePath } from './game-links.js';
@@ -488,7 +488,7 @@ function Play(props) {
   const s = () => props.state;
   const d = () => s().data;
   const locked = () => s().route.panel === 'chat' && s().route.detail === 'recipient' && d().drawn && !d().recipient;
-  const active = () => ['card', 'chat'].includes(s().route.panel) && !locked() ? s().route.panel : 'draw';
+  const active = () => s().route.panel === 'card' ? 'card' : 'draw';
   return <><GameHeading state={s()} play />
     <Show when={!d().quick} fallback={<div class="single stack"><Switch fallback={<Motion markup={sealedLetter()} />}>
       <Match when={s().revealing}><Motion markup={sealedLetter(true)} /></Match>
@@ -512,7 +512,6 @@ function Play(props) {
             </Form>
           </section>
         </Match>
-        <Match when={active() === 'chat'}><Chat state={s()} messages={props.messages} /></Match>
       </Switch>
     </Show>
   </>;
@@ -741,16 +740,17 @@ function Manage(props) {
     <Match when={true}><GameHeading state={s()} />
       <nav class="tabs" aria-label="Управление игрой">
         <Index each={nav()}>{item =>
-          <button type="button" class={'btn btn-' + (active() === item()[0] ? 'primary' : 'quiet')}
-            data-action="tab" data-value={item()[0]} aria-pressed={active() === item()[0] ? 'true' : 'false'}>
-            <Show when={item()[0] === 'history'}><Lock /></Show><span>{item()[1]}</span>
-          </button>
+          <Show when={item()[0] !== 'chat'} fallback={<Link href={managePath(s(), 'chat')} kind="quiet">Чат</Link>}>
+            <button type="button" class={'btn btn-' + (active() === item()[0] ? 'primary' : 'quiet')}
+              data-action="tab" data-value={item()[0]} aria-pressed={active() === item()[0] ? 'true' : 'false'}>
+              <Show when={item()[0] === 'history'}><Lock /></Show><span>{item()[1]}</span>
+            </button>
+          </Show>
         }</Index>
       </nav>
       <div class="stack game-board">
         <Switch fallback={<><DrawPanel state={s()} /><ManagePlayers state={s()} /></>}>
           <Match when={active() === 'settings'}><GameAccess state={s()} /></Match>
-          <Match when={active() === 'chat'}><Chat state={s()} messages={props.messages} /></Match>
           <Match when={active() === 'history' && d().owner}><Panel title="История игры">
             <ul class="event-list"><For each={d().events}>{event => <li>
               <span class="history-label">{event.text}</span>
@@ -910,25 +910,65 @@ function Chat(props) {
   const mine = () => s().route.name === 'manage'
     ? { avatar: s().account?.avatar, name: s().account?.name || 'Организатор' }
     : s().activeChat === 'recipient' ? null : s().data.card;
-  return <Show when={contact()} fallback={<Panel title="Чат"><p>В игре пока нет собеседников.</p></Panel>}>
-    <section class="dialog-layout" aria-label="Переписка">
+  const typing = key => props.activity[key]?.typing;
+  const typingText = key => key === 'group' ? 'Кто-то печатает…' : 'Печатает…';
+  let page;
+  onMount(() => {
+    const viewport = window.visualViewport;
+    const resize = () => {
+      page.style.setProperty('--chat-height', viewport.height + 'px');
+      page.style.setProperty('--chat-top', viewport.offsetTop + 'px');
+    };
+    if (viewport) {
+      resize();
+      viewport.addEventListener('resize', resize);
+      viewport.addEventListener('scroll', resize);
+      onCleanup(() => {
+        viewport.removeEventListener('resize', resize);
+        viewport.removeEventListener('scroll', resize);
+      });
+    }
+    page.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  });
+  return <section class="chat-page" ref={page}>
+    <header class="chat-title">
+      <a href={gamePath(s().route.slug, s().route.name)}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+        К игре
+      </a>
+      <h1><span class="visually-hidden">Чат · </span>{s().data.settings.title}</h1>
+    </header>
+    <div class="dialog-layout">
       <nav class="chat-contacts" aria-label="Диалоги"><Index each={s().contacts}>{item =>
         <button type="button" data-action="chat-select" data-value={item().key} aria-pressed={item().key === s().activeChat ? 'true' : 'false'}>
-          <ChatPortrait contact={item()} /><span class="chat-contact-name">{item().name}</span>
+          <ChatPortrait contact={item()} />
+          <span class="chat-contact-copy">
+            <span class="chat-contact-name">{item().name}</span>
+            <Show when={typing(item().key)}><span class="chat-contact-typing">{typingText(item().key)}</span></Show>
+          </span>
+          <Show when={props.activity[item().key]?.unread}><span class="chat-unread" role="img" aria-label="Новое сообщение" /></Show>
         </button>
       }</Index></nav>
-      <div class="chat-thread">
-        <header class="chat-header"><ChatPortrait contact={contact()} /><div class="chat-header-name"><h2>{contact().name}</h2>
-          <Show when={contact().detail}><p>{contact().detail}</p></Show>
-        </div></header>
-        <div id="chat-log" class="chat-log" role="log"><Messages messages={props.messages} contact={contact()} mine={mine()} /></div>
-        <div class="chat-bottom"><Show when={contact().key} keyed><ChatComposer group={contact().key === 'group'} /></Show></div>
-      </div>
-    </section>
-  </Show>;
+      <Show when={contact()} fallback={<p class="chat-unavailable">Диалог недоступен. Выберите другой чат.</p>}>
+        <div class="chat-thread">
+          <header class="chat-header"><ChatPortrait contact={contact()} />
+            <div class="chat-header-name"><h2>{contact().name}</h2>
+              <p role="status"><Switch fallback={contact().detail}>
+                <Match when={props.offline}>Восстанавливаем соединение…</Match>
+                <Match when={typing(contact().key)}><span class="chat-typing">{typingText(contact().key)}</span></Match>
+              </Switch></p>
+            </div>
+          </header>
+          <div id="chat-log" class="chat-log" role="log"><Messages messages={props.messages} contact={contact()} mine={mine()} /></div>
+          <div class="chat-bottom"><Show when={contact().key} keyed><ChatComposer group={contact().key === 'group'} /></Show></div>
+        </div>
+      </Show>
+    </div>
+  </section>;
 }
 
 const pages = {
+  chat: Chat,
   loading: () => <div class="page-skeleton single stack" role="status" aria-label="Страница загружается">
     <div class="page-skeleton-heading" aria-hidden="true"><span class="skeleton"></span><span class="skeleton"></span></div>
     <div class="panel stack" aria-hidden="true">
@@ -954,7 +994,7 @@ const pages = {
 };
 
 export function Screen(props) {
-  return <Dynamic component={pages[props.state.name]} state={props.state} messages={props.messages} />;
+  return <Dynamic component={pages[props.state.name]} state={props.state} messages={props.messages} activity={props.activity} offline={props.offline} />;
 }
 
 export function AccountControls(props) {

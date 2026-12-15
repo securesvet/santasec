@@ -533,6 +533,20 @@ pub fn membership(
     Ok(found.map(|(_, key, role)| (key, role)))
 }
 
+pub fn game_for_slug(db: &Connection, slug: &str) -> ApiResult<Game> {
+    let owner: String = db
+        .query_row(
+            "SELECT game_id FROM game_slugs WHERE slug = ?1",
+            [slug],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(ApiError::internal)?
+        .ok_or_else(ApiError::missing)?;
+    let owner = Uuid::parse_str(&owner).map_err(ApiError::internal)?;
+    Ok(game_from(db, owner)?.0)
+}
+
 pub async fn resolve(
     State(app): State<App>,
     headers: HeaderMap,
@@ -543,17 +557,7 @@ pub async fn resolve(
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(ApiError::internal)?;
         let email = signed_in(&tx, &headers)?;
-        let owner: String = tx
-            .query_row(
-                "SELECT game_id FROM game_slugs WHERE slug = ?1",
-                [&slug],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(ApiError::internal)?
-            .ok_or_else(ApiError::missing)?;
-        let owner = Uuid::parse_str(&owner).map_err(ApiError::internal)?;
-        let (mut game, _) = game_from(&tx, owner)?;
+        let mut game = game_for_slug(&tx, &slug)?;
         let mode = (mode != "default").then_some(mode.as_str());
         let (mut token, mut role) =
             membership(&tx, &game, &email, mode)?.ok_or_else(ApiError::missing)?;
@@ -635,6 +639,7 @@ mod tests {
         db.execute_batch(crate::notifications::SCHEMA).unwrap();
         let outbox = Arc::new(Mutex::new(Vec::new()));
         let app = App {
+            live: Default::default(),
             db: Arc::new(Mutex::new(db)),
             code_key: code_key(),
             public: Default::default(),
@@ -987,6 +992,7 @@ mod security_tests {
         let owner = test_session(&db, "host@example.test");
         let guest = test_session(&db, "guest@example.test");
         let app = App {
+            live: Default::default(),
             db: Arc::new(Mutex::new(db)),
             code_key: code_key(),
             mail: None,

@@ -1,6 +1,7 @@
 mod account;
 mod avatar;
 mod chat_image;
+mod chat_live;
 mod chat_mail;
 mod draw;
 mod draw_schedule;
@@ -89,6 +90,7 @@ impl IntoResponse for ApiError {
 
 #[derive(Clone)]
 struct App {
+    live: chat_live::Hub,
     db: Arc<Mutex<Connection>>,
     public: PathBuf,
     mail: Option<Arc<Mail>>,
@@ -473,15 +475,30 @@ fn notify_chat(db: &Connection, game: &Game, notice: ChatNotification) -> ApiRes
     Ok(())
 }
 
-fn finish_chat(tx: &Transaction<'_>, game: &Game, chat: ChatOutcome) -> ApiResult<Json<Value>> {
+fn commit_chat(
+    tx: Transaction<'_>,
+    game: &Game,
+    chat: ChatOutcome,
+    live: &chat_live::Hub,
+    email: &str,
+) -> ApiResult<Json<Value>> {
+    let kind = if chat.notification.is_some() {
+        "message"
+    } else {
+        "receipt"
+    };
     if chat.changed {
-        save(tx, game)?;
+        save(&tx, game)?;
     }
     if let Some(image) = chat.discarded_image {
-        chat_image::remove(tx, image)?;
+        chat_image::remove(&tx, image)?;
     }
     if let Some(notice) = chat.notification {
-        notify_chat(tx, game, notice)?;
+        notify_chat(&tx, game, notice)?;
+    }
+    tx.commit().map_err(ApiError::internal)?;
+    if chat.changed {
+        live.publish(game, &chat.channel, email, kind);
     }
     Ok(Json(chat.messages))
 }
@@ -561,6 +578,10 @@ enum Action {
     SetEmail {
         id: Id,
         email: String,
+    },
+    Typing {
+        channel: String,
+        target: Option<Id>,
     },
     Chat {
         channel: String,
@@ -807,6 +828,7 @@ async fn action(
         return send_mail(&app, headers, id).await;
     }
     let mail = app.mail.is_some();
+    let live = app.live.clone();
     app.database(move |db| {
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -829,6 +851,13 @@ async fn action(
             let slug = game_links::slug_for(&transaction, game.owner)?;
             return Ok(Json(json!({"token": existing, "slug": slug})));
         }
+        if let Action::Typing { channel, target } = &action {
+            let author = chat_key(&transaction, &game, key, role, &email, channel)?;
+            let (room, ..) = game.chat_route(author, channel, *target)?;
+            transaction.commit().map_err(ApiError::internal)?;
+            live.publish(&game, &room, &email, "typing");
+            return Ok(Json(Value::Null));
+        }
         if let Action::Chat {
             channel,
             target,
@@ -847,9 +876,7 @@ async fn action(
                     mark_read: *mark_read,
                 },
             )?;
-            let messages = finish_chat(&transaction, &game, chat)?;
-            transaction.commit().map_err(ApiError::internal)?;
-            return Ok(messages);
+            return commit_chat(transaction, &game, chat, &live, &email);
         }
         let previous = match (&action, role) {
             (Action::EditCard { .. }, Role::Player(id)) => game.players[&id].card.avatar.as_str(),
@@ -1258,6 +1285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     notifications::initialize(&mut db)?;
     trees::initialize(&mut db)?;
     let app = App {
+        live: Default::default(),
         code_key: account::code_key(),
         db: Arc::new(Mutex::new(db)),
         mail: Mail::from_env()?.map(Arc::new),
@@ -1291,6 +1319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/games", post(create))
         .route("/api/game", get(view))
         .route("/api/game/invitation", get(invitation_preview))
+        .route("/api/chat/events/{slug}/{mode}", get(chat_live::events))
         .route("/api/chat/images/{id}", get(chat_image::file))
         .route(
             "/api/chat/images",
@@ -1399,6 +1428,7 @@ mod tests {
         save(&tx, &game).unwrap();
         tx.commit().unwrap();
         let app = App {
+            live: Default::default(),
             db: Arc::new(Mutex::new(db)),
             public: "public".into(),
             mail: None,
@@ -1489,7 +1519,7 @@ mod tests {
                     target: None,
                     text,
                     image: None,
-                    mark_read: false,
+                    mark_read: true,
                 },
             )
             .unwrap()
@@ -1510,6 +1540,18 @@ mod tests {
                 .len(),
             1
         );
+
+        // The same person can be on the other end of both conversations.
+        // Neither opening the thread nor replying in the other one is a receipt.
+        assert!(!chat(b, "recipient", None).changed);
+        chat(b, "santa", Some("Ответ в другом диалоге"));
+        assert_eq!(chat(a, "santa", None).messages[0]["read"], false);
+        chat(b, "recipient", Some("Ответ Санты"));
+        chat(a, "santa", Some("Новый вопрос"));
+        assert!(!chat(b, "recipient", None).changed);
+        let messages = chat(a, "santa", None).messages;
+        assert_eq!(messages[0]["read"], true);
+        assert_eq!(messages[2]["read"], false);
 
         game.remove(b).unwrap();
         assert_eq!(game.pairs, Pairs::from([(c, d), (d, c)]));
@@ -1594,7 +1636,7 @@ mod tests {
         assert!(game.message_preview(message, Role::Join).is_none());
         assert_eq!(
             game.message_preview(message, Role::CoHost).unwrap().0,
-            "manage#chat/group"
+            "manage/chat/group"
         );
         game.chat(game.owner, input(Some("Привет!"))).unwrap();
         let group = game.chat(cohost, input(None)).unwrap().messages;
@@ -1684,6 +1726,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(author, host);
+        tx.commit().unwrap();
         for key in [sender, author] {
             let chat = game
                 .chat(
@@ -1697,8 +1740,10 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let _ = finish_chat(&tx, &game, chat).unwrap();
+            let tx = db.transaction().unwrap();
+            let _ = commit_chat(tx, &game, chat, &Default::default(), "").unwrap();
         }
+        let tx = db.transaction().unwrap();
         for table in ["chat_mail", "notifications"] {
             let total: i64 = tx
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
@@ -1706,8 +1751,8 @@ mod tests {
             assert_eq!(total, 2);
         }
         for (email, path, name) in [
-            ("host@example.test", "manage#chat/group", "Коля"),
-            ("friend@example.test", "play#chat/group", "Аня"),
+            ("host@example.test", "manage/chat/group", "Коля"),
+            ("friend@example.test", "play/chat/group", "Аня"),
         ] {
             let payload: String = tx
                 .query_row(
@@ -1800,6 +1845,7 @@ mod tests {
         })
         .collect::<BTreeMap<_, _>>();
         let app = App {
+            live: Default::default(),
             db: Arc::new(Mutex::new(db)),
             public: PathBuf::new(),
             mail: None,
@@ -1834,6 +1880,13 @@ mod tests {
             .await
             .unwrap_err()
             .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(giver, json!({"op":"typing","channel":"recipient"}))
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::NOT_FOUND
         );
         let _ = call(giver, json!({"op":"reveal"})).await.unwrap();
@@ -1927,6 +1980,19 @@ mod tests {
             .0,
             StatusCode::NOT_FOUND
         );
+        let _ = call(
+            giver,
+            json!({"op":"chat","channel":"recipient","mark_read":true}),
+        )
+        .await
+        .unwrap();
+        let _ = call(giver, json!({"op":"typing","channel":"recipient"}))
+            .await
+            .unwrap();
+        let Json(before_reply) = call(recipient, json!({"op":"chat","channel":"santa"}))
+            .await
+            .unwrap();
+        assert_eq!(before_reply[1]["read"], false);
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         let photo = format!(
             "data:image/jpeg;base64,{}",
@@ -1953,6 +2019,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(incoming[2]["image"]["id"], json!(image));
+        assert_eq!(incoming[1]["read"], true);
         assert_eq!(incoming[2]["label"], "Тайный Санта");
         let Json(receipt) = call(giver, json!({"op":"chat","channel":"recipient"}))
             .await
@@ -2070,7 +2137,7 @@ mod tests {
             let messages = outbox.lock().unwrap();
             assert_eq!(messages[0].0, "recipient@example.test");
             assert!(messages[0].1.contains("Новое сообщение"));
-            assert!(messages[0].2.contains("/play#chat/santa"));
+            assert!(messages[0].2.contains("/play/chat/santa"));
             assert!(messages[0].2.contains("Тайный Санта\nПодарок в пути"));
             assert!(messages[0].2.contains("/settings"));
             assert!(
@@ -2137,7 +2204,7 @@ mod tests {
                 else {
                     panic!()
                 };
-                assert!(href.ends_with(&format!("/manage#chat/{second}")));
+                assert!(href.ends_with(&format!("/manage/chat/{second}")));
                 assert_eq!(preview.sender, "Подопечный");
                 assert_eq!(preview.text, "Когда обмениваемся?");
                 assert!(chat_mail::resolve(db, "stranger@example.test", &job)?.is_none());

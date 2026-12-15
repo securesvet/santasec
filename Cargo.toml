@@ -7,6 +7,7 @@ edition = "2024"
 axum = "0.8"
 base64 = "0.23"
 dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 petgraph = { version = "0.8.3", default-features = false, features = ["std"] }

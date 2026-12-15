@@ -6,6 +6,7 @@ import { previewTreeInFrame } from './tree-home-preview.jsx';
 import { gamePath, invitePath, legacyPath as url, validGameSlug } from './game-links.js';
 import { startHero } from '../public/hero.js';
 import { envelope, portrait, playReveal, playPack, stormTransition } from '../public/letter.js';
+import { connectChat } from './chat-live.js';
 import { readDrawDate } from './draw-schedule.js';
 
 const home = document.querySelector('#home');
@@ -18,6 +19,8 @@ const [screen, setScreen] = createSignal(galleryPage
   ? { name: 'trees', galleryPage, signIn: requireLogin }
   : { name: 'loading' });
 const [chatView, setChatView] = createSignal({});
+const [activity, setActivity] = createSignal({});
+const [chatOffline, setChatOffline] = createSignal(false);
 const headerFields = ['email', 'name', 'avatar', 'tree_moderator'];
 const [headerAccount, setHeaderAccount] = createSignal(undefined, {
   equals: (previous, next) => (previous === undefined) === (next === undefined) &&
@@ -28,7 +31,7 @@ const controls = document.querySelector('.topbar-account');
 controls.replaceChildren();
 mountSolid(() => <AccountControls account={headerAccount()} alerts={alerts()} />, controls);
 if (galleryPage) app.replaceChildren();
-mountSolid(() => <Screen state={screen()} messages={chatView()} />, app);
+mountSolid(() => <Screen state={screen()} messages={chatView()} activity={activity()} offline={chatOffline()} />, app);
 const gamesKey = 'santasec-games';
 const pendingLoginKey = 'santasec-pending-login';
 const loginDestinationKey = 'santasec-login-destination';
@@ -51,7 +54,11 @@ let activeChat = '';
 let generation = 0;
 let requestedUrl = '';
 let toastTimer;
-let chatLoading = '';
+let chatLoading;
+let chatRetry;
+let closeStream;
+let nextTyping = 0;
+const typingTimers = new Map();
 let chatRevision = 0;
 let rosterLoading = false;
 let nextInviteRefresh = 0;
@@ -65,7 +72,6 @@ const treePages = ['trees', 'trees/upload', 'trees/mine', 'trees/moderation', 't
 const e = (value = '') => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[char]);
-const managePath = (panel = '') => gamePath(route.slug, 'manage', panel);
 const playPath = (panel = '') => gamePath(route.slug, 'play', panel);
 const fullUrl = hash => new URL(hash, location.href).href;
 const errorText = error => error.message || 'Не удалось выполнить действие.';
@@ -164,21 +170,28 @@ function configureGamePanel() {
   const { name, panel, detail } = route;
   if (name === 'manage' && !data.drawn) shownPairs = null;
   if (panel !== 'chat') return;
-  if (name === 'play') activeChat = detail || '';
-  if (name === 'manage' && !data.quick) {
-    tab = 'chat';
-    activeChat = detail && detail !== 'group' ? 'host:' + detail : 'group';
+  if (location.hash.startsWith('#chat')) {
+    replacePath(gamePath(route.slug, name, detail ? 'chat/' + encodeURIComponent(detail) : 'chat'));
   }
+  if (name === 'manage' && !data.quick) tab = 'chat';
 }
 
 async function navigate(initial = false) {
   if (requestedUrl === location.href && !initial) return;
   document.querySelector('.avatar-crop[open], .tree-viewer[open]')?.close();
   requestedUrl = location.href;
+  clearTimeout(chatRetry);
+  closeStream?.();
+  closeStream = undefined;
+  for (const timer of typingTimers.values()) clearTimeout(timer);
+  typingTimers.clear();
+  setActivity({});
+  setChatOffline(false);
   const current = ++generation;
   const legacy = location.hash.startsWith('#/');
-  const canonical = /^\/game\/([a-z0-9-]+)(?:\/(manage|play))?\/?$/.exec(location.pathname);
+  const canonical = /^\/game\/([a-z0-9-]+)(?:\/(manage|play)(?:\/(chat)(?:\/([a-z0-9-]+))?)?)?\/?$/.exec(location.pathname);
   let [name, token, panel, channel] = legacy ? location.hash.slice(2).split('/')
+    : canonical?.[3] ? [canonical[2], null, canonical[3], canonical[4]]
     : canonical ? [canonical[2] || 'game', null, ...location.hash.slice(1).split('/')] : [location.pathname.slice(1)];
   const sameGame = Boolean(data && account?.email && !legacy && canonical?.[2] && canonical[1] === route.slug);
   const sameRole = sameGame && name === route.name;
@@ -319,29 +332,38 @@ function render() {
   setGameAppearance();
   if (route.name === 'join' || route.name === 'invitation') nextInviteRefresh = Date.now() + 60_000;
   renderProfileMenu();
-  const enabled = route.name === 'manage' && tab === 'chat' || route.name === 'play' && route.panel === 'chat'
-    && !(route.detail === 'recipient' && data?.drawn && !data.recipient);
+  const enabled = !data?.quick && route.panel === 'chat' && ['manage', 'play'].includes(route.name)
+    && !(route.name === 'play' && route.detail === 'recipient' && data?.drawn && !data.recipient);
   const contacts = enabled && data ? chatContacts() : [];
-  if (contacts.length && !contacts.some(item => item.key === activeChat)) activeChat = contacts[0].key;
+  const detail = route.detail || 'group';
+  const requested = route.name === 'manage' && detail !== 'group' ? 'host:' + detail : detail;
+  activeChat = contacts.find(item => item.key === requested)?.key || '';
   const key = contacts.length ? generation + ':' + activeChat : '';
   if (key !== chatViewKey) {
     chatViewKey = key;
+    nextTyping = 0;
     setChatView({});
     app.querySelector('form[data-submit="chat"]')?.reset();
     const log = document.getElementById('chat-log');
-    if (log) delete log.dataset.snapshot;
+    if (log) {
+      delete log.dataset.snapshot;
+      delete log.dataset.pendingRead;
+    }
   }
   const local = route.name === 'games' ? getSaved().filter(item => item && /^\/?#\/(manage|play)\/[a-f0-9-]+$/i.test(item.href))
     .map(item => ({ ...item, href: item.href.startsWith('/') ? item.href : '/' + item.href })) : [];
   if (['create', 'games', 'manage', 'play', 'join', 'invitation', 'results', 'login', 'profile', 'settings', 'privacy', ...treePages].includes(route.name)) {
-    setScreen({ name: route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
+    setScreen({ name: enabled ? 'chat' : route.name, route, data, account, tab, editId, shownPairs, proposed, contacts,
       loginChallenge, loginEmail, activeChat, revealing, games: [...accountGames, ...local], galleryPage, signIn: requireLogin });
   } else {
     showStatus({ title: 'Страница не найдена' });
   }
   const title = app.querySelector('h1')?.textContent;
   document.title = route.name === 'trees' && galleryPage ? galleryTitle : title ? title + ' · Тайный Санта' : 'Тайный Санта';
-  if (contacts.length) loadChat();
+  if (enabled) {
+    closeStream ??= connectChat(route.slug, route.name, loadChat, receiveChatEvent, setChatOffline);
+    loadChat();
+  }
   updateLoginCooldown();
 }
 
@@ -451,28 +473,76 @@ function showChat(messages) {
   const log = document.getElementById('chat-log');
   if (!log) return;
   const snapshot = JSON.stringify(messages);
-  if (log.dataset.snapshot === snapshot) return;
+  if (log.dataset.snapshot === snapshot && !chatView().error) return;
   const atBottom = !log.dataset.snapshot || log.scrollHeight - log.clientHeight - log.scrollTop < 70;
   log.dataset.snapshot = snapshot;
   setChatView({ items: messages });
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
+function dialogActivity(dialog, state) {
+  setActivity(previous => ({ ...previous, [dialog]: state }));
+}
+
+function receiveChatEvent({ kind, dialog, mine }) {
+  if (kind === 'typing') {
+    clearTimeout(typingTimers.get(dialog));
+    typingTimers.set(dialog, setTimeout(() => {
+      typingTimers.delete(dialog);
+      dialogActivity(dialog, { ...activity()[dialog], typing: false });
+    }, 3500));
+    dialogActivity(dialog, { ...activity()[dialog], typing: true });
+    return;
+  }
+  if (kind === 'message' && !mine) {
+    clearTimeout(typingTimers.get(dialog));
+    typingTimers.delete(dialog);
+    dialogActivity(dialog, { unread: activeChat !== dialog });
+  }
+  if (activeChat === dialog && !(kind === 'receipt' && mine)) loadChat();
+}
+
 async function loadChat() {
+  clearTimeout(chatRetry);
   const log = document.getElementById('chat-log');
   if (!log || !activeChat || document.hidden) return;
-  const key = generation + ':' + activeChat;
-  if (chatLoading === key) return;
-  chatLoading = key;
+  const key = chatViewKey;
+  // A notification can race both the first fetch and sending a message.
+  if (chatLoading?.key === key) {
+    chatLoading.again = true;
+    return;
+  }
+  const task = chatLoading = { key };
   const revision = chatRevision;
   try {
-    const viewingLatest = log.scrollHeight - log.clientHeight - log.scrollTop < 70;
+    const viewingLatest = !log.dataset.snapshot || log.scrollHeight - log.clientHeight - log.scrollTop < 70;
     const messages = await action('chat', { ...chatParams(), mark_read: viewingLatest });
-    if (log.isConnected && key === generation + ':' + activeChat && revision === chatRevision) showChat(messages);
+    if (log.isConnected && task === chatLoading && key === chatViewKey) {
+      if (revision !== chatRevision) task.again = true;
+      else {
+        showChat(messages);
+        if (viewingLatest) delete log.dataset.pendingRead;
+        else if (log.scrollHeight - log.clientHeight - log.scrollTop < 70) task.again = true;
+        else log.dataset.pendingRead = 'true';
+      }
+    }
   } catch (error) {
-    if (log.isConnected && key === generation + ':' + activeChat && !log.dataset.snapshot) setChatView({error:errorText(error)});
+    if (log.isConnected && task === chatLoading && key === chatViewKey && error.name !== 'AbortError') {
+      if ([401, 403, 404].includes(error.status)) {
+        closeStream?.();
+        closeStream = undefined;
+        setChatView({error: errorText(error)});
+      } else {
+        if (!log.dataset.snapshot) setChatView({error:errorText(error)});
+        // A transcript request can fail even while the event stream is open.
+        if (!error.status || error.status >= 500) chatRetry = setTimeout(loadChat, 3000);
+      }
+    }
   } finally {
-    if (chatLoading === key) chatLoading = '';
+    if (task === chatLoading) {
+      chatLoading = undefined;
+      if (task.again && key === chatViewKey) loadChat();
+    }
   }
 }
 
@@ -660,6 +730,7 @@ async function handleSubmit(form, fields) {
       const result = photo ? await request('chat/images', { ...payload, photo }) : await action('chat', payload);
       if (channel === activeChat && form.isConnected) {
         chatRevision += 1;
+        nextTyping = 0;
         form.reset();
         showChat(result);
       }
@@ -677,7 +748,7 @@ async function handleClick(type, value) {
       break;
     }
     case 'chat-select':
-      activeChat = value;
+      dialogActivity(value, { ...activity()[value], unread: false });
       route.panel = 'chat';
       route.detail = value.replace(/^host:/, '');
       replacePath(gamePath(route.slug, route.name, 'chat/' + route.detail));
@@ -685,10 +756,6 @@ async function handleClick(type, value) {
       app.querySelector('.chat-contacts button[aria-pressed=true]')?.focus({ preventScroll: true });
       break;
     case 'tab':
-      if (route.name === 'manage' && route.panel === 'chat' && value !== 'chat') {
-        replacePath(managePath());
-        route.panel = undefined;
-      }
       tab = value;
       editId = null;
       render();
@@ -874,6 +941,10 @@ app.addEventListener('click', event => {
 });
 
 app.addEventListener('input', event => {
+  if (event.target.matches('.chat-compose textarea') && activeChat && event.target.value.trim() && Date.now() >= nextTyping) {
+    nextTyping = Date.now() + 1800;
+    action('typing', chatParams()).catch(() => {});
+  }
   if (!event.isComposing && event.target.matches('[data-otp]')) updateOtp(event.target, true);
   if (event.target.matches('form[data-submit="request-code"] input[name=email]')) updateLoginCooldown();
 });
@@ -965,8 +1036,8 @@ async function showPublishedDraw(updated) {
 }
 
 async function refreshRoster() {
-  const onPlayerBoard = route.name === 'play' && (!route.panel || ['draw', 'letter'].includes(route.panel)
-    || route.panel === 'chat' && !data?.drawn);
+  const onPlayerBoard = route.name === 'play' && (!route.panel || ['draw', 'letter'].includes(route.panel));
+  const chatBeforeDraw = route.panel === 'chat' && !data?.drawn && ['play', 'manage'].includes(route.name);
   const onManagerBoard = route.name === 'manage' && route.panel !== 'participant' && tab === 'draw'
     && !editId && !app.querySelector('.add-player[open]');
   if (!data || data.quick || rosterLoading || drawTransition || document.hidden) return;
@@ -977,7 +1048,7 @@ async function refreshRoster() {
     const due = data.draw_at && Date.now() >= data.draw_at * 1000;
     if (data.drawn || (!due && Date.now() < nextInviteRefresh)) return;
     nextInviteRefresh = Date.now() + 60_000;
-  } else if (!onPlayerBoard && !onManagerBoard) return;
+  } else if (!onPlayerBoard && !onManagerBoard && !chatBeforeDraw) return;
   const pendingEdit = '[data-reveal-slot] .letter-show:not([data-letter-phase=opened]), .letter-pack, form:focus-within, button:disabled';
   if (app.querySelector(pendingEdit)) return;
   const before = data;
@@ -993,7 +1064,7 @@ async function refreshRoster() {
     }
     if (before === data && !app.querySelector('.add-player[open], ' + pendingEdit) &&
       JSON.stringify(before) !== JSON.stringify(updated)) {
-      if (!(before.draw_published ?? before.drawn) && (updated.draw_published ?? updated.drawn)) {
+      if (!chatBeforeDraw && !(before.draw_published ?? before.drawn) && (updated.draw_published ?? updated.drawn)) {
         await showPublishedDraw(updated);
       } else {
         fresh(updated);
@@ -1009,7 +1080,13 @@ async function refreshRoster() {
 window.addEventListener('hashchange', () => navigate());
 window.addEventListener('popstate', () => navigate());
 document.addEventListener('visibilitychange', loadChat);
-setInterval(loadChat, 4500);
+app.addEventListener('scroll', event => {
+  const log = event.target;
+  if (log.id === 'chat-log' && log.dataset.pendingRead && log.scrollHeight - log.clientHeight - log.scrollTop < 5) {
+    delete log.dataset.pendingRead;
+    loadChat();
+  }
+}, true);
 setInterval(loadNotifications, 20_000);
 setInterval(refreshRoster, 5500);
 const hero = document.querySelector('.hero');

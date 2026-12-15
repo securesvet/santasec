@@ -981,6 +981,7 @@ dependencies = [
  "axum",
  "base64",
  "dotenvy",
+ "futures-util",
  "image",
  "lettre",
  "petgraph",

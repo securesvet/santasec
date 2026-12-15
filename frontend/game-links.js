@@ -4,7 +4,9 @@ export const validGameSlug = slug => typeof slug === 'string' && /^[a-z0-9-]+$/.
 
 export function gamePath(slug, role, panel = '') {
   if (!validGameSlug(slug)) throw new Error('Не удалось определить адрес игры.');
-  return '/game/' + slug + '/' + role + (panel ? '#' + panel : '');
+  const path = '/game/' + slug + '/' + role;
+  if (panel === 'chat' || panel.startsWith('chat/')) return path + '/' + panel;
+  return path + (panel ? '#' + panel : '');
 }
 
 export function invitePath(slug, role, token) {

@@ -277,6 +277,7 @@ impl Message {
 }
 
 pub struct ChatOutcome {
+    pub channel: String,
     pub messages: Value,
     pub notification: Option<ChatNotification>,
     pub changed: bool,
@@ -598,19 +599,17 @@ impl Game {
             .filter(|(_, role)| role.manager() || matches!(role, Role::Player(_)))
     }
 
-    pub fn chat(&mut self, key: Uuid, input: ChatInput<'_>) -> Result<ChatOutcome, ApiError> {
+    pub fn chat_route(
+        &self,
+        key: Uuid,
+        name: &str,
+        target: Option<Id>,
+    ) -> Result<(String, String, &str, ChatAudience), ApiError> {
         let role = self.role(key).ok_or_else(ApiError::missing)?;
-        let ChatInput {
-            name,
-            target,
-            text,
-            image,
-            mark_read,
-        } = input;
         if self.quick || (name != "host" && target.is_some()) {
             return Err(ApiError::missing());
         }
-        let (channel, author, label, destination) = match (role, name) {
+        Ok(match (role, name) {
             (Role::Player(id), "group") => (
                 "group".into(),
                 id.to_string(),
@@ -678,7 +677,19 @@ impl Game {
                 )
             }
             _ => return Err(ApiError::missing()),
-        };
+        })
+    }
+
+    pub fn chat(&mut self, key: Uuid, input: ChatInput<'_>) -> Result<ChatOutcome, ApiError> {
+        let ChatInput {
+            name,
+            target,
+            text,
+            image,
+            mark_read,
+        } = input;
+        let (channel, author, label, destination) = self.chat_route(key, name, target)?;
+        let label = label.to_owned();
         let mut notification = None;
         let mut changed = false;
         let mut discarded_image = None;
@@ -699,7 +710,7 @@ impl Game {
                 id: Some(id),
                 channel: channel.clone(),
                 author: author.clone(),
-                label: label.into(),
+                label,
                 text,
                 image,
                 at: now(),
@@ -707,15 +718,22 @@ impl Game {
             });
             changed = true;
         }
+        // Walk newest first. Even legacy read flags must not expose when Santa
+        // opened a message. Only a later reply in this exact thread counts.
+        let mut santa_replied = false;
         let messages: Vec<_> = self.messages.iter_mut().rev()
             .filter(|message| message.channel == channel).take(100)
             .map(|message| {
                 let mine = message.author == author;
-                if mark_read && !mine && !message.read {
+                if name == "santa" && !mine {
+                    santa_replied = true;
+                }
+                if mark_read && name != "recipient" && !mine && !message.read {
                     message.read = true;
                     changed = true;
                 }
-                let mut row = json!({"mine": mine, "label": message.label, "text": message.text, "image": message.image, "at": message.at, "read": mine && message.read});
+                let read = mine && if name == "santa" { santa_replied } else { message.read };
+                let mut row = json!({"mine": mine, "label": message.label, "text": message.text, "image": message.image, "at": message.at, "read": read});
                 if channel == "group" {
                     let (name, avatar) = message.group_sender(&self.players, &self.settings);
                     row["label"] = json!(name);
@@ -725,6 +743,7 @@ impl Game {
             })
             .collect();
         Ok(ChatOutcome {
+            channel,
             messages: json!(messages.into_iter().rev().collect::<Vec<_>>()),
             notification,
             changed,
@@ -740,8 +759,8 @@ impl Game {
         let m = self.messages.iter().find(|m| m.id == Some(id))?;
         let (path, sender, avatar) = if m.channel == "group" {
             let path = match recipient {
-                Role::Player(id) if self.players.contains_key(&id) => "play#chat/group",
-                role if role.manager() => "manage#chat/group",
+                Role::Player(id) if self.players.contains_key(&id) => "play/chat/group",
+                role if role.manager() => "manage/chat/group",
                 _ => return None,
             };
             let (name, avatar) = m.group_sender(&self.players, &self.settings);
@@ -753,13 +772,13 @@ impl Game {
                 (role, "host") if role.manager() && m.author == raw => {
                     let card = &self.players.get(&source)?.card;
                     (
-                        format!("manage#chat/{source}"),
+                        format!("manage/chat/{source}"),
                         card.name.clone(),
                         card.avatar.clone(),
                     )
                 }
                 (Role::Player(recipient), "host") if source == recipient && m.author == "host" => (
-                    "play#chat/host".into(),
+                    "play/chat/host".into(),
                     "Организаторы игры".to_owned(),
                     String::new(),
                 ),
@@ -767,7 +786,7 @@ impl Game {
                     if self.pairs.get(&source) == Some(&recipient) && m.author == raw =>
                 {
                     (
-                        "play#chat/santa".into(),
+                        "play/chat/santa".into(),
                         "Тайный Санта".to_owned(),
                         "santa".to_owned(),
                     )
@@ -778,13 +797,13 @@ impl Game {
                     let card = &self.players.get(self.pairs.get(&source)?)?.card;
                     if self.players.get(&source)?.revealed {
                         (
-                            "play#chat/recipient".into(),
+                            "play/chat/recipient".into(),
                             card.name.clone(),
                             card.avatar.clone(),
                         )
                     } else {
                         (
-                            "play#chat/recipient".into(),
+                            "play/chat/recipient".into(),
                             "Подопечный".to_owned(),
                             String::new(),
                         )
